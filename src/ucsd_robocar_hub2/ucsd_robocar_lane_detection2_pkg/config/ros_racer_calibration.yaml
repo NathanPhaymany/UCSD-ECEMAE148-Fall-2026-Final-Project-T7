@@ -1,0 +1,79 @@
+
+lane_detection_node:
+  ros__parameters:
+    Hue_low : 21
+    Hue_high : 46
+    Saturation_low : 38
+    Saturation_high : 255
+    Value_low : 86
+    Value_high : 255
+    number_of_lines : 4
+    error_threshold : 0.25
+    Width_min : 9
+    Width_max : 318
+    gray_lower : 60
+    inverted_filter : 0
+    kernal_size : 3
+    erosion_itterations : 3
+    dilation_itterations : 5
+    crop_width_decimal : 0.8
+    rows_to_watch_decimal : 0.48
+    rows_offset_decimal : 0.5
+    camera_centerline : 0.17
+
+calibration_node:
+  ros__parameters:
+    Hue_low : 21
+    Hue_high : 46
+    Saturation_low : 38
+    Saturation_high : 255
+    Value_low : 86
+    Value_high : 255
+    number_of_lines : 4
+    error_threshold : 0.25
+    Width_min : 9
+    Width_max : 318
+    gray_lower : 60
+    inverted_filter : 0
+    kernal_size : 3
+    erosion_itterations : 3
+    dilation_itterations : 5
+    crop_width_decimal : 0.8
+    rows_to_watch_decimal : 0.48
+    rows_offset_decimal : 0.5
+    camera_centerline : 0.17
+
+lane_guidance_node:
+  ros__parameters:
+    Kp_steering : 0.45
+    Ki_steering : 0.03
+    Kd_steering : 0.1
+    zero_throttle : 0.0
+    max_throttle : 0.55
+    min_throttle : 0.25
+    error_threshold : 0.25
+    max_right_steering : 0.657
+    max_left_steering : -0.525
+
+vesc_twist_node:
+  ros__parameters:
+    max_rpm : 20000
+    steering_polarity : 1
+    throttle_polarity : 1
+    zero_throttle : 0.0
+    max_throttle : 0.55
+    min_throttle : 0.25
+    max_right_steering : 0.657
+    straight_steering : 0.0623
+    max_left_steering : -0.525
+
+adafruit_twist_node:
+  ros__parameters:
+    steering_polarity : 1
+    throttle_polarity : 1
+    zero_throttle : 0.0
+    max_throttle : 0.55
+    min_throttle : 0.25
+    max_right_steering : 0.657
+    straight_steering : 0.0623
+    max_left_steering : -0.525
