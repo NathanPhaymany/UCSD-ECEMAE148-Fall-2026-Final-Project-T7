@@ -26,6 +26,8 @@ setup(
         'console_scripts': [
             'movement = search_and_destroy.movement:main',
             'tnt_approach = search_and_destroy.tnt_approach:main',
+            'servo_turn = search_and_destroy.servo_turn_node:main',
+            'camera_tracking = search_and_destroy.camera_tracking:main',
         ],
     },
 )

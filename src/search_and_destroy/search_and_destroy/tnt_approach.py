@@ -72,6 +72,7 @@ class TNTApproach(Node):
             self.stop()
             return
 	# cehck if obj in predefined topping distance if o.5 meters
+	# cehck if obj in predefined topping distance of 0 meters
         if distance <= self.stop_distance:
             self.stop()
             return
