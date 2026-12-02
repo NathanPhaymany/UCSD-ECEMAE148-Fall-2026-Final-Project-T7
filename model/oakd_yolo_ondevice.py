@@ -2,10 +2,10 @@
 """
 Run YOLO on the OAK-D Lite itself (its built-in Myriad X chip), not on your laptop.
 
-    OAK-D Lite: camera -> YOLO neural network -> detections --(USB)--> this script -> window
+OAK-D Lite: camera -> YOLO neural network -> detections --(USB)--> terminal output
 
-The laptop only draws the boxes. The model must first be converted from .pt to an
-RVC2 model. Use either the NN Archive (.tar.xz) or a raw .superblob with config.json.
+The model must first be converted from .pt to an RVC2 model. Use either the NN
+Archive (.tar.xz) or a raw .superblob with config.json.
 
 1) Convert your weights (one time, needs a Luxonis Hub account):
      - Go to https://hub.luxonis.com and open "Quick Conversion"
@@ -21,7 +21,8 @@ RVC2 model. Use either the NN Archive (.tar.xz) or a raw .superblob with config.
      python3 oakd_yolo_ondevice.py --model path/to/model/weights.superblob
      (config.json must be beside weights.superblob)
 
-Press q in the window to quit.
+Detection status, box coordinates, and confidence are printed to the terminal.
+Press Ctrl+C to quit.
 """
 
 import argparse
@@ -30,14 +31,10 @@ import json
 import sys
 import tarfile
 import tempfile
-import time
 from pathlib import Path
 
-import cv2
 import depthai as dai
 
-WINDOW_NAME = "OAK-D Lite YOLO (on-device)"
-FONT = cv2.FONT_HERSHEY_SIMPLEX
 ARCHIVE_SUFFIXES = (".tar.xz", ".tar", ".zip")
 
 
@@ -57,10 +54,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-exposure-ms", type=float, default=8.0,
                    help="Cap on auto-exposure time in ms (less motion blur, darker image). "
                         "0 = camera default. Default: 8")
-    p.add_argument("--preview-width", type=int, default=800,
-                   help="Width of the preview window in pixels. Default: 800")
-    p.add_argument("--print-detections", action="store_true",
-                   help="Print each frame's detections to the terminal")
     args = p.parse_args()
     if not 0 <= args.conf <= 1:
         p.error("--conf must be between 0 and 1")
@@ -167,14 +160,8 @@ def get_label_map(detection_node) -> list:
 
 
 # --------------------------------------------------------------------------- #
-# Drawing
+# Detection reporting
 # --------------------------------------------------------------------------- #
-def draw_text(img, text, org, scale=0.7, color=(255, 255, 255), thickness=2):
-    """Text with a dark outline so it's readable on any background."""
-    cv2.putText(img, text, org, FONT, scale, (0, 0, 0), thickness + 3, cv2.LINE_AA)
-    cv2.putText(img, text, org, FONT, scale, color, thickness, cv2.LINE_AA)
-
-
 def class_name(det, label_map: list) -> str:
     name = getattr(det, "labelName", "") or ""
     if name:
@@ -184,23 +171,22 @@ def class_name(det, label_map: list) -> str:
     return str(det.label)
 
 
-def class_color(label: int):
-    return ((37 * label + 60) % 200 + 55, (91 * label + 30) % 200 + 55,
-            (53 * label + 120) % 200 + 55)
+def report_detections(detections, label_map: list, frame_width: int,
+                      frame_height: int) -> None:
+    """Print TNT status and pixel box coordinates for the current frame."""
+    tnt_detections = [d for d in detections
+                      if "tnt" in class_name(d, label_map).casefold()]
+    if not tnt_detections:
+        print("No TNT detected")
+        return
 
-
-def draw_detections(img, detections, label_map: list) -> None:
-    """Draw boxes on img. Detection coordinates are normalised (0-1) to the image size."""
-    h, w = img.shape[:2]
-    for d in detections:
-        x1 = int(max(0.0, min(1.0, d.xmin)) * w)
-        y1 = int(max(0.0, min(1.0, d.ymin)) * h)
-        x2 = int(max(0.0, min(1.0, d.xmax)) * w)
-        y2 = int(max(0.0, min(1.0, d.ymax)) * h)
-        color = class_color(int(d.label))
-        cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-        draw_text(img, f"{class_name(d, label_map)} {d.confidence:.0%}",
-                  (x1 + 4, max(y1 - 8, 18)), scale=0.6, color=color, thickness=2)
+    for d in tnt_detections:
+        x1 = int(max(0.0, min(1.0, d.xmin)) * frame_width)
+        y1 = int(max(0.0, min(1.0, d.ymin)) * frame_height)
+        x2 = int(max(0.0, min(1.0, d.xmax)) * frame_width)
+        y2 = int(max(0.0, min(1.0, d.ymax)) * frame_height)
+        print(f"TNT detected | box=(x1={x1}, y1={y1}, x2={x2}, y2={y2}) px | "
+              f"confidence={d.confidence:.3f}")
 
 
 # --------------------------------------------------------------------------- #
@@ -231,46 +217,13 @@ def run_pipeline(args: argparse.Namespace, model) -> None:
         if label_map:
             print(f"Classes: {label_map}")
 
-        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
-        print("Running on the OAK-D Lite. Press q in the preview window to quit.")
-
-        fps = 0.0
-        last_time = None
+        print("Running on the OAK-D Lite. Press Ctrl+C to quit.")
 
         while pipeline.isRunning():
             frame = frames_q.get().getCvFrame()
             detections = dets_q.get().detections
-
-            # Scale up for viewing, then draw.
             h, w = frame.shape[:2]
-            pw = args.preview_width
-            preview = cv2.resize(frame, (pw, int(h * pw / w)),
-                                 interpolation=cv2.INTER_LINEAR)
-            draw_detections(preview, detections, label_map)
-
-            now = time.monotonic()
-            if last_time is not None:
-                inst = 1.0 / max(now - last_time, 1e-6)
-                fps = inst if fps == 0.0 else 0.9 * fps + 0.1 * inst
-            last_time = now
-
-            draw_text(preview,
-                      f"{len(detections)} detection(s) | {fps:.1f} fps | on OAK-D Lite",
-                      (15, 35), scale=0.75)
-            draw_text(preview, "[q] quit", (15, preview.shape[0] - 15),
-                      scale=0.55, thickness=1)
-            cv2.imshow(WINDOW_NAME, preview)
-
-            if args.print_detections and detections:
-                print(", ".join(f"{class_name(d, label_map)} {d.confidence:.2f}"
-                                for d in detections))
-
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                break
-            if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
-                break
-
-    cv2.destroyAllWindows()
+            report_detections(detections, label_map, w, h)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -289,10 +242,8 @@ def main() -> None:
     try:
         run(args)
     except KeyboardInterrupt:
-        cv2.destroyAllWindows()
         print("\nInterrupted.")
     except RuntimeError as e:
-        cv2.destroyAllWindows()
         sys.exit(
             f"DepthAI error: {e}\n"
             "Check that the OAK-D Lite is plugged in (a USB 3 port/cable is best) and "
