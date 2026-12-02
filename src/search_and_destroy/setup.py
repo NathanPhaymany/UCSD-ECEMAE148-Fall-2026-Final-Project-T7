@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'movement = search_and_destroy.movement:main'
+            'movement = search_and_destroy.movement:main',
+            'tnt_approach = search_and_destroy.tnt_approach:main',
         ],
     },
 )
