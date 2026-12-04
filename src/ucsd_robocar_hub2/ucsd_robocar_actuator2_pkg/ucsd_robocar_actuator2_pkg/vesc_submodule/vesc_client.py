@@ -8,7 +8,7 @@ VESC_TOPIC_NAME = 'vesc'
 
 class VESC_:
     def __init__(self):
-        self.serial_port = "/dev/ttyACM0"
+        self.serial_port = "/dev/ttyACM1"
         self.baudrate = 115200
         self.is_inverted = False
         self.has_sensor = False
