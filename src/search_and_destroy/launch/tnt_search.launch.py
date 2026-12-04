@@ -11,7 +11,7 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    serial_port = LaunchConfiguration("serial_port")
+    camera_serial_port = LaunchConfiguration("camera_serial_port")
     udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
     minimum_confidence = LaunchConfiguration("minimum_confidence")
@@ -27,8 +27,8 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                "serial_port",
-                default_value="/dev/ttyACM0",
+                "camera_serial_port",
+                default_value="/dev/ttyACM1",
                 description="Serial port for the camera pan Arduino",
             ),
             DeclareLaunchArgument(
@@ -61,7 +61,7 @@ def generate_launch_description():
                 executable="servo_turn",
                 name="servo_turn_node",
                 output="screen",
-                parameters=[{"serial_port": serial_port}],
+                parameters=[{"serial_port": camera_serial_port}],
             ),
             Node(
                 package="search_and_destroy",

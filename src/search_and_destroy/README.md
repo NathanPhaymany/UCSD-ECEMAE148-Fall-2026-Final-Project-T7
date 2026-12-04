@@ -54,7 +54,7 @@ degrees; tune `camera_fov_deg` if needed.
 Build the ROS workspace and source its overlay:
 
 ```bash
-colcon build --packages-up-to search_and_destroy
+colcon build --packages-up-to search_and_destroy ucsd_robocar_actuator2_pkg
 source install/setup.bash
 ```
 
@@ -66,7 +66,7 @@ environment:
 
 ```bash
 ros2 launch search_and_destroy tnt_search.launch.py \
-  serial_port:=/dev/ttyACM0 \
+  camera_serial_port:=/dev/ttyACM1 \
   udp_port:=5005 \
   camera_fov_deg:=70.0 \
   minimum_confidence:=0.5
@@ -76,6 +76,171 @@ This launch starts the UDP receiver, camera pan Arduino node, movement adapter,
 action server, and UCSD VESC driver. Do not launch the VESC driver a second
 time or run another car-control publisher such as lane following at the same
 time.
+
+## Test each stage separately
+
+Build the two packages after changing these test tools:
+
+```bash
+colcon build --packages-up-to search_and_destroy ucsd_robocar_actuator2_pkg
+source install/setup.bash
+```
+
+Do not run the full launch and a standalone copy of the same node at once.
+
+### VESC connection
+
+From the sourced ROS container, test only the VESC driver. It should log
+`VESC connected` and remain running until Ctrl+C:
+
+```bash
+ros2 run ucsd_robocar_actuator2_pkg vesc_twist_node
+```
+
+The UCSD VESC client currently opens `/dev/ttyACM0` directly. The device must
+be available inside the container. The node sends a zero-RPM command at
+startup.
+
+### Camera pan hardware check
+
+In one sourced ROS terminal, start the camera Arduino node:
+
+```bash
+ros2 run search_and_destroy servo_turn \
+  --ros-args -p serial_port:=/dev/ttyACM1
+``` 
+
+In another sourced ROS terminal, inspect its reported yaw:
+
+```bash
+ros2 topic echo /camera/relative_angle
+```
+
+In another terminal, run one endpoint reposition and full camera sweep. This
+hardware check only commands the camera; it does not read detections or publish
+car movement:
+
+```bash
+ros2 run search_and_destroy camera_scan_test
+```
+
+### Independent scan and camera lock
+
+The scan stage can run without the `/search_tnt` action, movement adapter, or
+VESC driver. It needs the camera servo node and UDP detection receiver, which
+the dedicated launch starts for you. Start the Pi-side YOLO process first,
+then run this in the ROS container:
+
+```bash
+ros2 launch search_and_destroy tnt_scan_stage.launch.py \
+  camera_serial_port:=/dev/ttyACM1 \
+  udp_port:=5005 \
+  camera_fov_deg:=70.0 \
+  minimum_confidence:=0.5
+```
+
+The stage moves the camera to its scan endpoint, sweeps until it receives
+three consecutive TNT detections, and then centers the TNT in the image. It
+publishes only camera commands and `/tnt_debug/scan`; it never publishes
+`/cmd_vel` or `/movement/request`. By default it keeps the TNT centered while
+new detections arrive, so it can compensate for image drift as a separate
+driving controller moves or turns the car. It holds the camera when the target
+is centered within `align_tolerance_deg` (default 2 degrees), and resumes
+scanning if the target is lost. To adjust scanning or disable tracking after
+the first alignment, pass launch arguments such as `scan_rate_deg_s:=15.0`,
+`align_tolerance_deg:=3.0`, or `track_while_locked:=false`.
+
+Watch the stage state in another terminal:
+
+```bash
+ros2 topic echo /tnt_debug/scan
+```
+
+Look for `state: "aligning"` and `status: "aligned"`. While the car turns,
+tracking may issue small camera corrections; once the TNT is centered again,
+the camera commands stop. Run the car's VESC/manual-motion controller
+separately if you want it moving during this scan test. If the main
+`tnt_search.launch.py` is already running, do not launch a second camera servo
+or UDP receiver: leave that launch idle with no action goal and start only the
+scan executable with `ros2 run search_and_destroy tnt_scan_stage`.
+
+With the core launch active, you can add a slow straight drive request from a
+separate terminal while the scan node runs:
+
+```bash
+ros2 topic pub -r 10 /movement/request geometry_msgs/msg/Twist \
+  "{linear: {x: 0.02}, angular: {z: 0.0}}"
+```
+
+Stop the publisher with Ctrl+C; the movement adapter's watchdog then sends a
+zero command. This request is for the core launch, which starts both the
+movement adapter and VESC driver.
+
+To check the lock behavior without live YOLO, run the UDP test sender from the
+Pi host while the receiver and scan stage are active:
+
+```bash
+python3 src/search_and_destroy/search_and_destroy/udp_test_sender.py \
+  --duration-sec 5 --center-x 0.65
+```
+
+The synthetic TNT appears right of image center, so the camera should issue
+centering corrections and then report `aligned`. Do not run this sender while
+an end-to-end action goal is active.
+
+### UDP receiver
+
+Start the receiver by itself in the ROS container:
+
+```bash
+ros2 run search_and_destroy udp_detection_receiver \
+  --ros-args -p udp_port:=5005
+```
+
+From the Pi host, send synthetic packets without using the camera or YOLO
+program:
+
+```bash
+python3 src/search_and_destroy/search_and_destroy/udp_test_sender.py \
+  --duration-sec 5 --center-x 0.65
+```
+
+In the ROS container, `ros2 topic echo /tnt_detection` should show the
+receiver JSON with a valid TNT target. Add `--no-detection` to verify that a
+no-target packet clears the observation. Do not send synthetic detections
+while an action goal is active; they can be interpreted as a real target.
+
+### Approach controller
+
+Run the preview tool after starting the receiver and camera servo. With its
+default `actuate:=false`, it prints the computed bearing and Twist fields on
+`/tnt_debug/approach` without commanding the car:
+
+```bash
+ros2 run search_and_destroy approach_debug
+```
+
+In another sourced ROS terminal, inspect the preview:
+
+```bash
+ros2 topic echo /tnt_debug/approach
+```
+
+To test low-speed movement through the movement adapter and VESC, explicitly
+start the full launch with no action goal, then enable actuation with a speed
+no higher than 0.03. Keep the car in a clear test area, and do not run a
+`/search_tnt` goal at the same time:
+
+```bash
+ros2 run search_and_destroy approach_debug \
+  --ros-args -p actuate:=true -p approach_speed:=0.02
+```
+
+### End-to-end action
+
+After the individual nodes work, start the full launch and send one action goal.
+The full launch already includes the receiver, camera servo, movement adapter,
+action server, and VESC driver.
 
 ## Start an action
 

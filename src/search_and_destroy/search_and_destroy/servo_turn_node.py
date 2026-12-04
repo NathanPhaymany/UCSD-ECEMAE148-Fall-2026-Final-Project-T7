@@ -14,7 +14,7 @@ class ServoTurnNode(Node):
     def __init__(self):
         super().__init__('servo_turn_node')
 
-        self.declare_parameter('serial_port', '/dev/ttyACM0')
+        self.declare_parameter('serial_port', '/dev/ttyACM1')
         port = self.get_parameter('serial_port').value
 
         # Servo limits and initial position

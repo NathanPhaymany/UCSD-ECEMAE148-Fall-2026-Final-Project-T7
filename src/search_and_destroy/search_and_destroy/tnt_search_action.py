@@ -1,6 +1,5 @@
 """ROS 2 action server for scanning, locating, and approaching a TNT target."""
 
-import json
 import math
 import threading
 import time
@@ -16,6 +15,7 @@ from search_and_destroy_interfaces.action import SearchTnt
 from std_msgs.msg import Float32, String
 
 from .tnt_approach import approach_command, bearing_from_detection
+from .detection_utils import parse_tnt_observation
 
 
 class TntSearchActionServer(Node):
@@ -110,41 +110,10 @@ class TntSearchActionServer(Node):
             self._camera_angle_stamp = time.monotonic()
 
     def detection_callback(self, msg):
-        observation = None
-        try:
-            packet = json.loads(msg.data)
-            target = packet.get("target")
-            if (
-                packet.get("stream_alive") is True
-                and packet.get("receiver_status") == "receiving"
-                and packet.get("detected") is True
-                and isinstance(target, dict)
-            ):
-                box = target.get("bbox")
-                if isinstance(box, dict):
-                    center_x = float(target["center_x"])
-                    confidence = float(target["confidence"])
-                    xmin = float(box["xmin"])
-                    ymin = float(box["ymin"])
-                    xmax = float(box["xmax"])
-                    ymax = float(box["ymax"])
-                    values = (center_x, confidence, xmin, ymin, xmax, ymax)
-                    if (
-                        all(math.isfinite(value) for value in values)
-                        and 0.0 <= center_x <= 1.0
-                        and self.minimum_confidence <= confidence <= 1.0
-                        and 0.0 <= xmin < xmax <= 1.0
-                        and 0.0 <= ymin < ymax <= 1.0
-                    ):
-                        observation = (
-                            center_x,
-                            confidence,
-                            xmax - xmin,
-                            ymax - ymin,
-                        )
-        except (ValueError, TypeError, KeyError, AttributeError):
-            # Malformed packets clear the observation and therefore stop motion.
-            observation = None
+        observation = parse_tnt_observation(
+            msg.data,
+            self.minimum_confidence,
+        )
 
         with self._state_lock:
             self._detection = observation

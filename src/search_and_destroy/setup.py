@@ -31,6 +31,10 @@ setup(
             'tnt_detector = search_and_destroy.tnt_detection:main',
             'udp_detection_receiver = search_and_destroy.udp_detection_receiver:main',
             'tnt_search_action = search_and_destroy.tnt_search_action:main',
+            'camera_scan_test = search_and_destroy.camera_scan_test:main',
+            'tnt_scan_stage = search_and_destroy.tnt_scan_stage:main',
+            'approach_debug = search_and_destroy.approach_debug:main',
+            'udp_test_sender = search_and_destroy.udp_test_sender:main',
         ],
     },
 )
