@@ -5,6 +5,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import LaunchConfigurationEquals
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -15,6 +16,7 @@ def generate_launch_description():
     udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
     minimum_confidence = LaunchConfiguration("minimum_confidence")
+    detection_source = LaunchConfiguration("detection_source")
     vesc_package_share = get_package_share_directory(
         "ucsd_robocar_actuator2_pkg"
     )
@@ -26,6 +28,12 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "detection_source",
+                default_value="udp",
+                choices=["udp", "direct"],
+                description="Detection input; start the selected camera process separately",
+            ),
             DeclareLaunchArgument(
                 "serial_port",
                 default_value=(
@@ -55,6 +63,7 @@ def generate_launch_description():
             Node(
                 package="search_and_destroy",
                 executable="udp_detection_receiver",
+                condition=LaunchConfigurationEquals("detection_source", "udp"),
                 name="udp_detection_receiver",
                 output="screen",
                 parameters=[{"udp_port": udp_port}],
@@ -82,6 +91,7 @@ def generate_launch_description():
                     {
                         "camera_fov_deg": camera_fov_deg,
                         "minimum_confidence": minimum_confidence,
+                        "detection_source": detection_source,
                     }
                 ],
             ),

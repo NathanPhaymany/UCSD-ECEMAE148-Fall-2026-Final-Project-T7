@@ -13,7 +13,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from search_and_destroy_interfaces.action import SearchTnt
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Float32, Float32MultiArray, String
 
 from .tnt_approach import approach_command, bearing_from_detection
 
@@ -24,7 +24,14 @@ class TntSearchActionServer(Node):
     def __init__(self):
         super().__init__("tnt_search_action_server")
         self.declare_parameter("action_name", "/search_tnt")
-        self.declare_parameter("detection_topic", "/tnt_detection")
+        self.declare_parameter("detection_source", "udp")
+        detection_source = str(self.get_parameter("detection_source").value)
+        if detection_source not in ("udp", "direct"):
+            raise ValueError("detection_source must be 'udp' or 'direct'")
+        self.declare_parameter(
+            "detection_topic",
+            "/tnt_detection" if detection_source == "udp" else "/tnt/detection",
+        )
         self.declare_parameter("camera_angle_topic", "/camera/relative_angle")
         self.declare_parameter("camera_command_topic", "/camera/manual_servo_angle")
         self.declare_parameter("movement_request_topic", "/movement/request")
@@ -82,10 +89,15 @@ class TntSearchActionServer(Node):
             angle_qos,
         )
         self.detection_subscription = self.create_subscription(
-            String,
+            String if detection_source == "udp" else Float32MultiArray,
             str(self.get_parameter("detection_topic").value),
-            self.detection_callback,
-            10,
+            (self.detection_callback if detection_source == "udp"
+             else self.direct_detection_callback),
+            1,
+        )
+        self.get_logger().info(
+            f"Detection source: {detection_source} on "
+            f"{self.get_parameter('detection_topic').value}"
         )
 
         self.action_server = ActionServer(
@@ -146,6 +158,30 @@ class TntSearchActionServer(Node):
             # Malformed packets clear the observation and therefore stop motion.
             observation = None
 
+        self.store_detection(observation)
+
+    def direct_detection_callback(self, msg):
+        """Accept normalized boxes from the in-container detector."""
+        observation = None
+        try:
+            if len(msg.data) == 4:
+                center_x, confidence, width, height = map(float, msg.data)
+                if (
+                    all(math.isfinite(value) for value in
+                        (center_x, confidence, width, height))
+                    and 0.0 <= center_x <= 1.0
+                    and self.minimum_confidence <= confidence <= 1.0
+                    and 0.0 < width <= 1.0
+                    and 0.0 < height <= 1.0
+                ):
+                    observation = (center_x, confidence, width, height)
+        except (ValueError, TypeError, AttributeError):
+            pass
+        # Empty or malformed messages clear the target, as UDP status packets do.
+        self.store_detection(observation)
+
+    def store_detection(self, observation):
+        """Use the same freshness and sequencing rules for either source."""
         with self._state_lock:
             self._detection = observation
             self._detection_stamp = time.monotonic()

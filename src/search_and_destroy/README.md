@@ -2,10 +2,11 @@
 
 This ROS 2 package provides the `/search_tnt` action, which searches for a TNT
 detection, estimates its bearing relative to the car, and approaches it. The
-camera and YOLO inference run directly on the Pi outside Docker. The ROS stack
-receives detections over UDP, so the Docker container does not open the camera.
+detector can run on the Pi outside Docker and send detections over UDP, or run
+inside Docker and publish directly to ROS. Select the controller input with
+`detection_source:=udp` (default) or `detection_source:=direct`.
 
-## Workflow
+## Workflow (default UDP mode)
 
 1. The Pi-side YOLO program detects TNT and sends version 1 JSON datagrams to
    UDP port `5005` on the host. Each detection contains a normalized bounding
@@ -77,6 +78,68 @@ action server, and UCSD VESC driver. Do not launch the VESC driver a second
 time or run another car-control publisher such as lane following at the same
 time.
 
+## Compare UDP and direct detection
+
+The controller accepts either input via `detection_source:=udp|direct` (default:
+`udp`). Only the selected input is subscribed to. Both modes use the same
+confidence threshold, target-loss timeout, search logic, and movement controls.
+Restart the launch to change modes; do not run both full launches together.
+
+For UDP, run the Pi-side detector as described above, then inside Docker:
+
+```bash
+source_ros2
+cd /home/projects/ros2_ws
+source install/setup.bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=udp minimum_confidence:=0.5
+```
+
+For direct detection, stop the Pi-side detector and the previous full launch
+first. Start the detector in its own Docker terminal using the tested Python
+environment (DepthAI 3.12.2). This environment must already be installed:
+
+```bash
+source_ros2
+source /home/projects/ros2_ws/install/setup.bash
+cd /home/projects/ros2_ws/model
+tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
+/home/projects/tnt_depthai_env/bin/python \
+  -m search_and_destroy.tnt_detection --ros-args \
+  -p model_path:=tnt-direct-test.tar.xz \
+  -p target_class_id:=0 -p minimum_confidence:=0.5
+```
+
+In a second Docker terminal, start the controller:
+
+```bash
+source_ros2
+cd /home/projects/ros2_ws
+source install/setup.bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=direct minimum_confidence:=0.5
+```
+
+Direct mode does not start the UDP receiver or a second detector. It subscribes
+to `/tnt/detection` (`Float32MultiArray`: center, confidence, width, height).
+UDP mode subscribes to `/tnt_detection` (`String` JSON). Empty detections clear
+the target in either mode; a stopped input expires using the existing timeout.
+The full launch still starts the Arduino and VESC drivers using their
+persistent by-id paths. Do not override these with numbered USB ports.
+The container must expose the host's device links and their target nodes.
+
+After updating the source, rebuild with
+`colcon build --packages-up-to search_and_destroy` and source `install/setup.bash`
+in each terminal. Activating the detector environment alone may not change the
+Python interpreter used by `ros2 run`; use the explicit Python command above.
+
+Compare runs using the same model, confidence, camera settings, scene, and
+action goal. Use `ros2 topic hz /tnt/detection` for direct mode and
+`ros2 topic hz /tnt_detection` for UDP. Publication rate is not end-to-end
+latency: the UDP send timestamp excludes capture/inference time, and the direct
+array has no timestamp. These tests compare the complete pipelines, including
+their different queue and polling settings, rather than isolating UDP cost.
+
 ## Arduino serial connection
 
 The Arduino node and launch file default to the persistent USB ID above, so
@@ -93,20 +156,18 @@ test -c "$ARDUINO" && echo 'Arduino device is available'
 ```
 
 The container needs access to both the by-id symlink and its target device,
-with serial read/write permissions. If it only exposes a fixed numbered port,
-update its device mapping and recreate the container after a port change.
+with serial read/write permissions. The current privileged `robocar_team7`
+container uses `--mount type=bind,src=/dev,dst=/dev` so it sees host-managed
+device links and nodes. Preserve this mount when recreating it; the repository's
+original Docker launcher has not yet been updated to add it. Preserve the
+workspace and installed dependencies, including the installed PyVESC patch,
+before replacing a container. No manual `mknod` or fixed numbered-port symlink
+is required with this setup. Restart affected ROS nodes after a disconnect.
 
-`sudo mknod -m 660 /dev/ttyACM1 c 166 1` only creates the node for ACM minor 1;
-it does not identify the Arduino or prevent port swaps. Use it only if the
-host confirms the Arduino currently resolves to `/dev/ttyACM1` and that node
-is missing in the container. It does not create the by-id link or grant
-container device access, and the resulting ownership must allow the ROS user
-to read and write the device. Normally the host creates device nodes itself.
-
-The UCSD VESC client still defaults to `/dev/ttyACM0`. For both devices to be
-independent of plug-in order, configure that client with the VESC's own
-`/dev/serial/by-id/` path from `ls -l /dev/serial/by-id/` on the host. Do not
-use the Arduino ID for the VESC.
+The UCSD VESC client and odometry configuration default to
+`/dev/serial/by-id/usb-STMicroelectronics_ChibiOS_RT_Virtual_COM_Port_304-if00`.
+Leave both drivers on their persistent defaults so connection order does not
+select the wrong device.
 
 ## Start an action
 
