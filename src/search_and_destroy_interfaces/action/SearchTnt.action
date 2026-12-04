@@ -1,0 +1,18 @@
+# Goal: a complete sweep takes 360 / scan_rate_deg_s seconds.
+float32 scan_rate_deg_s
+# Maximum absolute throttle sent to the car; constrained to (0, 0.1].
+float32 approach_speed
+# Stop when normalized YOLO box width * height reaches this value.
+float32 stop_bbox_area
+# Overall action timeout, including search and approach.
+float32 timeout_sec
+---
+bool success
+string message
+float32 target_bearing_deg
+float32 confidence
+---
+string phase
+float32 scan_progress
+float32 target_bearing_deg
+float32 confidence
