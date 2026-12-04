@@ -1,79 +1,81 @@
 # TNT Search and Approach
 
-This ROS 2 package adds an action server that searches for the Minecraft TNT
-class with the OAK-D YOLO model, points the camera at the detection, and drives
-toward it. The action is named `/search_tnt` and its type is
-`search_and_destroy_interfaces/action/SearchTnt`.
+This ROS 2 package provides the `/search_tnt` action, which searches for a TNT
+detection, estimates its bearing relative to the car, and approaches it. The
+camera and YOLO inference run directly on the Pi outside Docker. The ROS stack
+receives detections over UDP, so the Docker container does not open the camera.
 
 ## Workflow
 
-1. `tnt_detector` runs the DepthAI YOLO archive on the OAK-D and publishes the
-   most confident qualifying detection on `/tnt/detection` as
-   `[center_x, confidence, box_width, box_height]`. Coordinates and dimensions
-   are normalized to the image. An empty array means there is no current TNT
-   detection. The default class index is `0`.
-2. `servo_turn` controls the pan Arduino through `/camera/manual_servo_angle`
-   and publishes camera yaw relative to the car on `/camera/relative_angle`.
-   Its existing gear mapping turns the servo's 0–270 degree travel into a
-   360-degree camera sweep.
-3. The action first stops the car, moves the camera to the +180-degree end of
-   its range, then sweeps through 360 degrees toward -180 degrees. It confirms
-   a target over multiple detector updates. During the sweep it combines the
-   camera yaw with the TNT's horizontal pixel offset and the configured camera
-   field of view to calculate bearing relative to the car.
-4. The action publishes throttle and steering requests on
-   `/movement/request`. If the target is behind the car, it backs toward it;
-   otherwise it drives forward while steering toward the bearing. If YOLO
-   loses the target, the car stops and the camera resumes searching.
-5. `movement` clamps throttle and steering, then publishes the UCSD actuator
-   command `geometry_msgs/Twist` on `/cmd_vel`. The UCSD `vesc_twist_node`
-   subscribes there and translates `linear.x` to VESC motor RPM and `angular.z`
-   to the car steering servo command. The adapter publishes zero throttle when
-   movement requests stop arriving.
+1. The Pi-side YOLO program detects TNT and sends version 1 JSON datagrams to
+   UDP port `5005` on the host. Each detection contains a normalized bounding
+   box, center, confidence, and label. No-detection packets clear the previous
+   target.
+2. `udp_detection_receiver` runs with the ROS stack and publishes the JSON as a
+   `std_msgs/String` on `/tnt_detection`. The action server parses that packet
+   and uses the target's normalized `center_x`, confidence, and box bounds.
+3. `servo_turn` controls the camera pan Arduino through
+   `/camera/manual_servo_angle` and publishes camera yaw relative to the car on
+   `/camera/relative_angle`. Its gear mapping turns the servo's 0–270 degree
+   travel into a 360-degree camera sweep.
+4. The action stops the car, moves the camera to the +180-degree end of its
+   range, then sweeps 360 degrees toward -180 degrees. It confirms a target
+   over multiple detection updates and combines camera yaw with the TNT's
+   horizontal image offset and camera field of view to estimate the bearing.
+5. The action publishes throttle and steering requests on `/movement/request`.
+   If the target is behind the car, it backs toward it; otherwise it drives
+   forward while steering toward the bearing. If detection is lost, it stops
+   and resumes searching.
+6. `movement` clamps throttle and steering and publishes
+   `geometry_msgs/Twist` on `/cmd_vel`. The included UCSD `vesc_twist_node`
+   translates `linear.x` to VESC motor RPM and `angular.z` to the car steering
+   servo command. The adapter stops the car when movement requests go quiet.
 
 ```mermaid
 flowchart LR
-    OAK[OAK-D YOLO detector] -->|normalized TNT box| A[Search action]
-    A -->|angle steps| S[Camera servo node]
+    P[Pi YOLO process outside Docker] -->|UDP JSON :5005| R[UDP receiver in ROS container]
+    R -->|/tnt_detection String| A[Search action]
+    A -->|camera angle steps| S[Camera servo node]
     S -->|Arduino serial| MCU[Pan Arduino]
     S -->|camera yaw| A
-    A -->|Twist request| M[Movement safety adapter]
-    M -->|/cmd_vel| U[UCSD Adafruit or VESC actuator]
-    U --> C[Car]
+    A -->|Twist request| M[Movement adapter]
+    M -->|/cmd_vel| V[UCSD VESC driver]
+    V --> C[Car]
 ```
 
-The detector currently provides 2-D boxes, not stereo range. The action uses
-normalized bounding-box area as a stopping proxy: it stops when
+The detector sends 2-D boxes, not stereo range. The action uses normalized
+box area as a stopping proxy: it stops when
 `box_width * box_height >= stop_bbox_area`. Calibrate this threshold for the
-target size and camera setup. The steering calculation also assumes a 70-degree
-horizontal field of view and the sign convention used by the existing camera
-and actuator code; tune `camera_fov_deg` if needed.
+target size and camera setup. The default horizontal field of view is 70
+degrees; tune `camera_fov_deg` if needed.
 
 ## Build and launch
 
-From the ROS 2 workspace root, with the UCSD packages available:
+Build the ROS workspace and source its overlay:
 
 ```bash
-python3 -m pip install 'depthai>=3' pyserial
 colcon build --packages-up-to search_and_destroy
 source install/setup.bash
-ros2 launch search_and_destroy tnt_search.launch.py \
-  model_path:=/absolute/path/to/tnt-model.tar.xz \
-  serial_port:=/dev/ttyACM0 \
-  target_class_id:=0 \
-  minimum_confidence:=0.5 \
-  camera_fov_deg:=70.0
 ```
 
-The launch file starts the YOLO detector, camera pan Arduino node, movement
-adapter, action server, and the UCSD `vesc_twist_node` driver by including
-`ucsd_robocar_actuator2_pkg/launch/vesc_twist.launch.py`. Here, `Twist` is the
-standard ROS command type; `vesc_twist_node` consumes it on `/cmd_vel` and
-controls the VESC. Do not launch the VESC driver a second time or run another
-car-control publisher such as lane following at the same time.
+Start the Pi-side YOLO program directly on the Pi, outside Docker. It must send
+the version 1 UDP JSON packets to `127.0.0.1:5005`. Because the receiver binds
+to loopback, the ROS 2 container must use host networking so that both
+processes share that address. Then run the core launch inside the ROS
+environment:
 
-The detector opens the OAK-D directly through DepthAI, so do not launch another
-driver that tries to own the same camera at the same time.
+```bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  serial_port:=/dev/ttyACM0 \
+  udp_port:=5005 \
+  camera_fov_deg:=70.0 \
+  minimum_confidence:=0.5
+```
+
+This launch starts the UDP receiver, camera pan Arduino node, movement adapter,
+action server, and UCSD VESC driver. Do not launch the VESC driver a second
+time or run another car-control publisher such as lane following at the same
+time.
 
 ## Start an action
 
@@ -89,15 +91,14 @@ ros2 action send_goal /search_tnt \
 The goal sets scan rate in degrees per second, maximum absolute throttle,
 normalized box-area stop threshold, and total timeout. Feedback reports the
 current phase (`positioning_camera`, `scanning`, or `approaching`), scan
-progress, bearing, and confidence. The result reports success or the reason
-the action stopped. The action accepts cancellation and publishes a stop
-command when it finishes.
+progress, bearing, and confidence. The action accepts cancellation and sends a
+stop command when it finishes.
 
 Useful checks:
 
 ```bash
 ros2 action list
 ros2 topic echo /camera/relative_angle
-ros2 topic echo /tnt/detection
+ros2 topic echo /tnt_detection
 ros2 topic echo /cmd_vel
 ```

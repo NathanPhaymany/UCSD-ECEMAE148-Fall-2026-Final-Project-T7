@@ -1,5 +1,6 @@
 """ROS 2 action server for scanning, locating, and approaching a TNT target."""
 
+import json
 import math
 import threading
 import time
@@ -12,7 +13,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from search_and_destroy_interfaces.action import SearchTnt
-from std_msgs.msg import Float32, Float32MultiArray
+from std_msgs.msg import Float32, String
 
 from .tnt_approach import approach_command, bearing_from_detection
 
@@ -23,11 +24,12 @@ class TntSearchActionServer(Node):
     def __init__(self):
         super().__init__("tnt_search_action_server")
         self.declare_parameter("action_name", "/search_tnt")
-        self.declare_parameter("detection_topic", "/tnt/detection")
+        self.declare_parameter("detection_topic", "/tnt_detection")
         self.declare_parameter("camera_angle_topic", "/camera/relative_angle")
         self.declare_parameter("camera_command_topic", "/camera/manual_servo_angle")
         self.declare_parameter("movement_request_topic", "/movement/request")
         self.declare_parameter("camera_fov_deg", 70.0)
+        self.declare_parameter("minimum_confidence", 0.5)
         self.declare_parameter("observation_timeout_sec", 0.5)
         self.declare_parameter("scan_step_deg", 3.0)
         self.declare_parameter("control_period_sec", 0.1)
@@ -38,12 +40,17 @@ class TntSearchActionServer(Node):
         self.scan_step_deg = float(self.get_parameter("scan_step_deg").value)
         self.control_period = float(self.get_parameter("control_period_sec").value)
         self.camera_fov_deg = float(self.get_parameter("camera_fov_deg").value)
+        self.minimum_confidence = float(
+            self.get_parameter("minimum_confidence").value
+        )
         if self.observation_timeout <= 0.0:
             raise ValueError("observation_timeout_sec must be positive")
         if self.scan_step_deg <= 0.0 or self.control_period <= 0.0:
             raise ValueError("scan_step_deg and control_period_sec must be positive")
         if not 0.0 < self.camera_fov_deg < 180.0:
             raise ValueError("camera_fov_deg must be between 0 and 180")
+        if not 0.0 <= self.minimum_confidence <= 1.0:
+            raise ValueError("minimum_confidence must be between 0 and 1")
 
         self.camera_publisher = self.create_publisher(
             Float32,
@@ -75,7 +82,7 @@ class TntSearchActionServer(Node):
             angle_qos,
         )
         self.detection_subscription = self.create_subscription(
-            Float32MultiArray,
+            String,
             str(self.get_parameter("detection_topic").value),
             self.detection_callback,
             10,
@@ -104,15 +111,40 @@ class TntSearchActionServer(Node):
 
     def detection_callback(self, msg):
         observation = None
-        if len(msg.data) == 4 and all(math.isfinite(value) for value in msg.data):
-            center_x, confidence, width, height = map(float, msg.data)
+        try:
+            packet = json.loads(msg.data)
+            target = packet.get("target")
             if (
-                0.0 <= center_x <= 1.0
-                and 0.0 <= confidence <= 1.0
-                and 0.0 < width <= 1.0
-                and 0.0 < height <= 1.0
+                packet.get("stream_alive") is True
+                and packet.get("receiver_status") == "receiving"
+                and packet.get("detected") is True
+                and isinstance(target, dict)
             ):
-                observation = (center_x, confidence, width, height)
+                box = target.get("bbox")
+                if isinstance(box, dict):
+                    center_x = float(target["center_x"])
+                    confidence = float(target["confidence"])
+                    xmin = float(box["xmin"])
+                    ymin = float(box["ymin"])
+                    xmax = float(box["xmax"])
+                    ymax = float(box["ymax"])
+                    values = (center_x, confidence, xmin, ymin, xmax, ymax)
+                    if (
+                        all(math.isfinite(value) for value in values)
+                        and 0.0 <= center_x <= 1.0
+                        and self.minimum_confidence <= confidence <= 1.0
+                        and 0.0 <= xmin < xmax <= 1.0
+                        and 0.0 <= ymin < ymax <= 1.0
+                    ):
+                        observation = (
+                            center_x,
+                            confidence,
+                            xmax - xmin,
+                            ymax - ymin,
+                        )
+        except (ValueError, TypeError, KeyError, AttributeError):
+            # Malformed packets clear the observation and therefore stop motion.
+            observation = None
 
         with self._state_lock:
             self._detection = observation

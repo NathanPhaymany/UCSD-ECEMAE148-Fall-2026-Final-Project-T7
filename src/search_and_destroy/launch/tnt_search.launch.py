@@ -11,11 +11,10 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    model_path = LaunchConfiguration("model_path")
     serial_port = LaunchConfiguration("serial_port")
-    target_class_id = LaunchConfiguration("target_class_id")
-    minimum_confidence = LaunchConfiguration("minimum_confidence")
+    udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
+    minimum_confidence = LaunchConfiguration("minimum_confidence")
     vesc_package_share = get_package_share_directory(
         "ucsd_robocar_actuator2_pkg"
     )
@@ -28,45 +27,34 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                "model_path",
-                default_value="",
-                description="Path to the OAK-D compatible YOLO .tar.xz archive",
-            ),
-            DeclareLaunchArgument(
                 "serial_port",
                 default_value="/dev/ttyACM0",
                 description="Serial port for the camera pan Arduino",
             ),
             DeclareLaunchArgument(
-                "target_class_id",
-                default_value="0",
-                description="YOLO class index to track; use -1 to accept any class",
-            ),
-            DeclareLaunchArgument(
-                "minimum_confidence",
-                default_value="0.5",
-                description="Minimum YOLO confidence for a TNT box",
+                "udp_port",
+                default_value="5005",
+                description="UDP port used by the Pi-side YOLO detector",
             ),
             DeclareLaunchArgument(
                 "camera_fov_deg",
                 default_value="70.0",
                 description="Horizontal camera field of view in degrees",
             ),
+            DeclareLaunchArgument(
+                "minimum_confidence",
+                default_value="0.5",
+                description="Minimum confidence for using a received TNT detection",
+            ),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(vesc_launch)
             ),
             Node(
                 package="search_and_destroy",
-                executable="tnt_detector",
-                name="tnt_detection",
+                executable="udp_detection_receiver",
+                name="udp_detection_receiver",
                 output="screen",
-                parameters=[
-                    {
-                        "model_path": model_path,
-                        "target_class_id": target_class_id,
-                        "minimum_confidence": minimum_confidence,
-                    }
-                ],
+                parameters=[{"udp_port": udp_port}],
             ),
             Node(
                 package="search_and_destroy",
@@ -87,7 +75,12 @@ def generate_launch_description():
                 executable="tnt_search_action",
                 name="tnt_search_action_server",
                 output="screen",
-                parameters=[{"camera_fov_deg": camera_fov_deg}],
+                parameters=[
+                    {
+                        "camera_fov_deg": camera_fov_deg,
+                        "minimum_confidence": minimum_confidence,
+                    }
+                ],
             ),
         ]
     )
