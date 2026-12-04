@@ -14,7 +14,11 @@ class ServoTurnNode(Node):
     def __init__(self):
         super().__init__('servo_turn_node')
 
-        self.declare_parameter('serial_port', '/dev/ttyACM0')
+        self.declare_parameter(
+            'serial_port',
+            '/dev/serial/by-id/'
+            'usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00'
+        )
         port = self.get_parameter('serial_port').value
 
         # Servo limits and initial position

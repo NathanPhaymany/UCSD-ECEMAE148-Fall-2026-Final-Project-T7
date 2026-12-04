@@ -59,7 +59,7 @@ colcon build --packages-up-to search_and_destroy
 source install/setup.bash
 ros2 launch search_and_destroy tnt_search.launch.py \
   model_path:=/absolute/path/to/tnt-model.tar.xz \
-  serial_port:=/dev/ttyACM0 \
+  serial_port:=/dev/serial/by-id/usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00 \
   target_class_id:=0 \
   minimum_confidence:=0.5 \
   camera_fov_deg:=70.0
@@ -74,6 +74,37 @@ car-control publisher such as lane following at the same time.
 
 The detector opens the OAK-D directly through DepthAI, so do not launch another
 driver that tries to own the same camera at the same time.
+
+## Arduino serial connection
+
+The Arduino node and launch file default to the persistent USB ID above, so
+the Arduino can move between `/dev/ttyACM0` and `/dev/ttyACM1` without changing
+its configuration. Override `serial_port` when using a different Arduino.
+
+Check the link on the Linux host and inside the container running ROS:
+
+```bash
+ARDUINO=/dev/serial/by-id/usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00
+ls -l "$ARDUINO"
+readlink -f "$ARDUINO"
+test -c "$ARDUINO" && echo 'Arduino device is available'
+```
+
+The container needs access to both the by-id symlink and its target device,
+with serial read/write permissions. If it only exposes a fixed numbered port,
+update its device mapping and recreate the container after a port change.
+
+`sudo mknod -m 660 /dev/ttyACM1 c 166 1` only creates the node for ACM minor 1;
+it does not identify the Arduino or prevent port swaps. Use it only if the
+host confirms the Arduino currently resolves to `/dev/ttyACM1` and that node
+is missing in the container. It does not create the by-id link or grant
+container device access, and the resulting ownership must allow the ROS user
+to read and write the device. Normally the host creates device nodes itself.
+
+The UCSD VESC client still defaults to `/dev/ttyACM0`. For both devices to be
+independent of plug-in order, configure that client with the VESC's own
+`/dev/serial/by-id/` path from `ls -l /dev/serial/by-id/` on the host. Do not
+use the Arduino ID for the VESC.
 
 ## Start an action
 
