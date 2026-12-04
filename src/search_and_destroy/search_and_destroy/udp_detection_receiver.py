@@ -1,11 +1,9 @@
-"""Bridge the Pi detector's UDP JSON to /tnt_detection (std_msgs/String).
+"""Bridge Pi-side YOLO UDP JSON to the ROS topic ``/tnt_detection``.
 
-Run directly inside the host-networked ROS2 container, without editing setup.py:
-    source /opt/ros/jazzy/setup.bash
-    python3 udp_detection_receiver.py
-
-Stop the temporary UDP listener first: only one receiver may use port 5005.
-This node publishes detection data only. It never commands the servo or car.
+The main search launch starts this receiver. The Pi detector runs outside
+Docker and sends version 1 JSON packets to 127.0.0.1:5005 when the ROS
+container uses host networking. This node only publishes detections; it never
+commands the camera servo or car.
 """
 
 import json
