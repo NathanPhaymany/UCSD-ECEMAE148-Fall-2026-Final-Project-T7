@@ -58,6 +58,7 @@ class IterativeScan(Node):
         self.camera_sequence = 0
         self.observation = None
         self.observation_stamp = 0.0
+        self.last_valid_observation_stamp = 0.0
         self.detection_sequence = 0
         self.state = "waiting_for_camera"
         self.status = "waiting_for_camera_angle"
@@ -120,6 +121,8 @@ class IterativeScan(Node):
     def _store_observation(self, observation):
         self.observation = observation
         self.observation_stamp = time.monotonic()
+        if observation is not None:
+            self.last_valid_observation_stamp = self.observation_stamp
         self.detection_sequence += 1
 
     def direct_detection_callback(self, msg):
@@ -219,7 +222,7 @@ class IterativeScan(Node):
 
         if self.state == "verifying":
             if not fresh:
-                if now - self.observation_stamp > self.detection_timeout:
+                if now - self.last_valid_observation_stamp > self.detection_timeout:
                     self.state = "scanning"
                     self.status = "candidate_lost_resuming_scan"
                     self.previous_estimate = None
