@@ -65,7 +65,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "align_tolerance_deg",
-                default_value="2.0",
+                default_value="3.0",
                 description="Image centering tolerance in degrees",
             ),
             DeclareLaunchArgument(
@@ -80,6 +80,10 @@ def generate_launch_description():
                     ("settle_sec", "0.3"),
                     ("confirmation_timeout_sec", "1.5"),
                     ("retry_delay_sec", "0.5"),
+                    ("align_gain", "0.25"),
+                    ("max_align_step_deg", "2.0"),
+                    ("align_resume_tolerance_deg", "5.0"),
+                    ("tracking_settle_sec", "0.6"),
                 )
             ],
             Node(
@@ -107,7 +111,9 @@ def generate_launch_description():
                         **{
                             name: ParameterValue(LaunchConfiguration(name), value_type=float)
                             for name in ("pause_confidence", "settle_sec",
-                                         "confirmation_timeout_sec", "retry_delay_sec")
+                                         "confirmation_timeout_sec", "retry_delay_sec",
+                                         "align_gain", "max_align_step_deg",
+                                         "align_resume_tolerance_deg", "tracking_settle_sec")
                         },
                         "camera_fov_deg": camera_fov_deg,
                         "detection_source": detection_source,

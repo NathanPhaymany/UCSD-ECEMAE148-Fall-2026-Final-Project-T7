@@ -11,6 +11,7 @@ from std_msgs.msg import Float32, Float32MultiArray, String
 
 from .detection_utils import parse_direct_observation, parse_tnt_observation
 from .scan_confirmation import ScanConfirmation
+from .camera_alignment import CameraAlignment
 from .tnt_approach import bearing_from_detection, wrap_degrees
 
 
@@ -37,9 +38,11 @@ class TntScanStageV2(Node):
         self.declare_parameter("scan_rate_deg_s", 25.0)
         self.declare_parameter("scan_step_deg", 2.5)
         self.declare_parameter("acquire_frames", 3)
-        self.declare_parameter("align_tolerance_deg", 2.0)
-        self.declare_parameter("align_gain", 0.8)
-        self.declare_parameter("max_align_step_deg", 8.0)
+        self.declare_parameter("align_tolerance_deg", 3.0)
+        self.declare_parameter("align_resume_tolerance_deg", 5.0)
+        self.declare_parameter("tracking_settle_sec", 0.6)
+        self.declare_parameter("align_gain", 0.25)
+        self.declare_parameter("max_align_step_deg", 2.0)
         self.declare_parameter("track_while_locked", True)
 
         self.camera_fov = float(self.get_parameter("camera_fov_deg").value)
@@ -79,6 +82,15 @@ class TntScanStageV2(Node):
             observation_timeout=self.observation_timeout,
         )
         self._validate_parameters()
+        self.alignment = CameraAlignment(
+            gain=self.align_gain,
+            max_step=self.max_align_step,
+            tolerance=self.align_tolerance,
+            resume_tolerance=float(self.get_parameter("align_resume_tolerance_deg").value),
+            settle_sec=float(self.get_parameter("tracking_settle_sec").value),
+            observation_timeout=self.observation_timeout,
+            track_while_locked=self.track_while_locked,
+        )
 
         self.camera_angle = None
         self.camera_angle_sequence = 0
@@ -232,6 +244,7 @@ class TntScanStageV2(Node):
         if event == "paused":
             self._set_state("confirming", "candidate_detected_pausing")
         elif event == "confirmed":
+            self.alignment.reset()
             self.alignment_detection_sequence = self.detection_sequence - 1
             self.last_target_stamp = self.observation_stamp
             self._set_state("aligning", "target_confirmed_aligning")
@@ -292,66 +305,43 @@ class TntScanStageV2(Node):
         self.status = "scanning"
 
     def _update_alignment(self, now):
-        if self.awaiting_camera_feedback:
-            if self.camera_angle_sequence == self.command_angle_sequence:
-                if now - self.last_camera_command_at > 1.0:
-                    self.status = "waiting_for_camera_feedback"
-                return
+        camera_ready = (
+            not self.awaiting_camera_feedback
+            or self.camera_angle_sequence != self.command_angle_sequence
+        )
+        if camera_ready:
             self.awaiting_camera_feedback = False
 
-        if now < self.next_scan_command_at:
-            self.status = "waiting_for_camera_motion_interval"
-            return
+        error = None
+        if self.observation is not None:
+            center_x, confidence, _width, _height = self.observation
+            bearing = bearing_from_detection(
+                self.camera_angle, center_x, self.camera_fov,
+            )
+            error = wrap_degrees(bearing - self.camera_angle)
+            self.target_bearing = bearing
+            self.alignment_error = error
+            self.target_center_x = center_x
+            self.target_confidence = confidence
+        else:
+            self.target_bearing = None
+            self.alignment_error = None
+            self.target_center_x = None
+            self.target_confidence = None
 
-        fresh = (
-            self.observation is not None
-            and now - self.observation_stamp <= self.observation_timeout
+        correction, self.status = self.alignment.update(
+            now, self.detection_sequence, self.observation_stamp, error,
+            camera_ready, self.next_scan_command_at,
         )
-        if not fresh:
-            self.status = "holding_camera_waiting_for_detection"
-            return
-        if not self.track_while_locked and self.status in (
-            "aligned",
-            "holding_aligned",
-        ):
-            self.status = "holding_aligned"
-            return
-        if self.detection_sequence == self.alignment_detection_sequence:
-            if self.alignment_error is not None and (
-                abs(self.alignment_error) <= self.align_tolerance
-            ):
-                self.status = "aligned"
-            else:
-                self.status = "waiting_for_detection_after_camera_move"
-            return
-
-        self.alignment_detection_sequence = self.detection_sequence
-        center_x, confidence, _width, _height = self.observation
-        bearing = bearing_from_detection(
-            self.camera_angle,
-            center_x,
-            self.camera_fov,
-        )
-        # The camera command is the desired change in camera yaw. Subtracting
-        # current yaw leaves only the image-centering error.
-        error = wrap_degrees(bearing - self.camera_angle)
-        self.target_bearing = bearing
-        self.alignment_error = error
-        self.target_center_x = center_x
-        self.target_confidence = confidence
-
-        if abs(error) <= self.align_tolerance:
-            self.status = "aligned"
-            if not self.track_while_locked:
-                self.status = "holding_aligned"
-            return
-
-        correction = max(
-            -self.max_align_step,
-            min(self.max_align_step, self.align_gain * error),
-        )
-        self._send_camera_delta(correction, now)
-        self.status = "centering_target"
+        if correction:
+            # Do not repeatedly push into the mechanical endpoint.
+            correction = max(-180.0 - self.camera_angle,
+                             min(180.0 - self.camera_angle, correction))
+            if abs(correction) < 1e-4:
+                self.alignment.pending = False
+                self.status = "camera_limit_reached"
+                return
+            self._send_camera_delta(correction, now)
 
     def _send_camera_delta(self, delta, now):
         if abs(delta) < 1e-4:
@@ -392,6 +382,9 @@ class TntScanStageV2(Node):
             "detection_source": self.detection_source,
             "pause_confidence": self.confirmation.pause_confidence,
             "confirmation_count": self.confirmation.count,
+            "tracking_settle_sec": self.alignment.settle_sec,
+            "max_align_step_deg": self.alignment.max_step,
+            "observation_age_sec": max(0.0, time.monotonic() - self.observation_stamp),
         }
         message = String()
         message.data = json.dumps(packet, allow_nan=False)

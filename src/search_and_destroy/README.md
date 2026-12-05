@@ -159,8 +159,26 @@ observations reset the count.
 Confirmation has a total deadline of `confirmation_timeout_sec` (1.5 seconds
 from the initial candidate). Failure resumes scanning, with a `retry_delay_sec`
 of 0.5 seconds before another candidate can pause it. Success switches to
-centering and continuous tracking, using the original 2-degree tolerance.
+centering and continuous tracking, using a 3-degree centered tolerance.
 Target loss resumes scanning after the tracking stage's 1-second loss timeout.
+
+Tracking now uses small, separated corrections to reduce the large oscillations
+observed with both UDP and direct input. Defaults are `align_gain:=0.25` and
+`max_align_step_deg:=2.0`. After each correction, the stage waits for camera
+feedback and the movement interval, then `tracking_settle_sec:=0.6`, and requires
+a detection received after that settling window. It does not reuse detections
+received during the move/wait for the next correction. Once within
+`align_tolerance_deg:=3.0`, it holds until the error exceeds
+`align_resume_tolerance_deg:=5.0`. All five settings are launch arguments; the
+resume tolerance must be at least the centered tolerance.
+
+The tracking delay is separate from `settle_sec`, which applies only to initial
+acquisition. `settling_after_correction` and `waiting_for_post_settle_detection`
+are expected tracking statuses. Debug output includes the received observation's
+age, maximum correction, and tracking settling delay. Age is since reception,
+not capture. These changes passed software tests including a simulated delayed
+detector, but still need physical validation; unknown capture/inference latency,
+camera calibration, and target switching can still cause tracking error.
 
 Build and run in the sourced ROS container, with the Pi UDP detector running:
 
@@ -211,7 +229,9 @@ export ROS_DOMAIN_ID=7
 ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
   detection_source:=direct scan_rate_deg_s:=15.0 \
   pause_confidence:=0.7 minimum_confidence:=0.5 \
-  settle_sec:=0.3 acquire_frames:=3 confirmation_timeout_sec:=1.5
+  settle_sec:=0.3 acquire_frames:=3 confirmation_timeout_sec:=1.5 \
+  align_gain:=0.25 max_align_step_deg:=2.0 tracking_settle_sec:=0.6 \
+  align_tolerance_deg:=3.0 align_resume_tolerance_deg:=5.0
 ```
 
 Direct mode launches only the servo and v2 stage. It does not start the UDP
@@ -224,8 +244,8 @@ In another sourced Docker terminal with `ROS_DOMAIN_ID=7`, use
 or an empty array when no target qualifies. Use `ros2 topic hz /tnt/detection`
 to compare publication rates, and `/tnt_debug/scan_v2` to observe tracking.
 This compares whole detection pipelines, not just UDP overhead; capture-time
-angle synchronization and the existing tracking oscillation are not fixed by
-selecting direct input.
+angle synchronization is not provided by selecting direct input. The conservative
+tracking settings above apply to both sources.
 
 ### Observe either v2 input mode
 
