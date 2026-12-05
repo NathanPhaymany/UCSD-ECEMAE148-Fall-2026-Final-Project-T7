@@ -22,10 +22,12 @@ receives detections over UDP, so the Docker container does not open the camera.
    range, then sweeps 360 degrees toward -180 degrees. It confirms a target
    over multiple detection updates and combines camera yaw with the TNT's
    horizontal image offset and camera field of view to estimate the bearing.
-5. The action publishes throttle and steering requests on `/movement/request`.
-   If the target is behind the car, it backs toward it; otherwise it drives
-   forward while steering toward the bearing. If detection is lost, it stops
-   and resumes searching.
+5. When the sweep finds TNT, the action estimates its bearing, starts steering
+   toward it with steering scaled to that bearing, and pans the camera directly
+   to the estimated angle. Once aligned, it waits for fresh detections and
+   repeats the camera aim and steering adjustment using the new bearing. If the
+   target is not reacquired, it stops and resumes the camera sweep. If the
+   target is behind the car, it backs toward it.
 6. `movement` clamps throttle and steering and publishes
    `geometry_msgs/Twist` on `/cmd_vel`. The included UCSD `vesc_twist_node`
    translates `linear.x` to VESC motor RPM and `angular.z` to the car steering
@@ -69,7 +71,8 @@ ros2 launch search_and_destroy tnt_search.launch.py \
   serial_port:=/dev/ttyACM0 \
   udp_port:=5005 \
   camera_fov_deg:=70.0 \
-  minimum_confidence:=0.5
+  minimum_confidence:=0.5 \
+  camera_alignment_tolerance_deg:=1.0
 ```
 
 This launch starts the UDP receiver, camera pan Arduino node, movement adapter,
@@ -90,9 +93,9 @@ ros2 action send_goal /search_tnt \
 
 The goal sets scan rate in degrees per second, maximum absolute throttle,
 normalized box-area stop threshold, and total timeout. Feedback reports the
-current phase (`positioning_camera`, `scanning`, or `approaching`), scan
-progress, bearing, and confidence. The action accepts cancellation and sends a
-stop command when it finishes.
+current phase (`positioning_camera`, `scanning`, `aligning_camera`, or
+`approaching`), scan progress, bearing, and confidence. The action accepts
+cancellation and sends a stop command when it finishes.
 
 Useful checks:
 

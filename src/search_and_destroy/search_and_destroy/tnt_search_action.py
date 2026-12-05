@@ -33,20 +33,32 @@ class TntSearchActionServer(Node):
         self.declare_parameter("observation_timeout_sec", 0.5)
         self.declare_parameter("scan_step_deg", 3.0)
         self.declare_parameter("control_period_sec", 0.1)
+        self.declare_parameter("camera_alignment_tolerance_deg", 1.0)
 
         self.observation_timeout = float(
             self.get_parameter("observation_timeout_sec").value
         )
         self.scan_step_deg = float(self.get_parameter("scan_step_deg").value)
         self.control_period = float(self.get_parameter("control_period_sec").value)
+        self.camera_alignment_tolerance = float(
+            self.get_parameter("camera_alignment_tolerance_deg").value
+        )
         self.camera_fov_deg = float(self.get_parameter("camera_fov_deg").value)
         self.minimum_confidence = float(
             self.get_parameter("minimum_confidence").value
         )
         if self.observation_timeout <= 0.0:
             raise ValueError("observation_timeout_sec must be positive")
-        if self.scan_step_deg <= 0.0 or self.control_period <= 0.0:
-            raise ValueError("scan_step_deg and control_period_sec must be positive")
+        if (
+            self.scan_step_deg <= 0.0
+            or self.control_period <= 0.0
+            or not math.isfinite(self.camera_alignment_tolerance)
+            or not 0.0 < self.camera_alignment_tolerance <= 180.0
+        ):
+            raise ValueError(
+                "scan_step_deg, control_period_sec, and "
+                "camera_alignment_tolerance_deg must be valid"
+            )
         if not 0.0 < self.camera_fov_deg < 180.0:
             raise ValueError("camera_fov_deg must be between 0 and 180")
         if not 0.0 <= self.minimum_confidence <= 1.0:
@@ -229,64 +241,69 @@ class TntSearchActionServer(Node):
                     self.publish_drive(throttle, steering)
                     self.publish_feedback(
                         goal_handle,
-                        phase="approaching",
+                        phase="aligning_camera",
                         scan_progress=1.0,
                         target_bearing=target_bearing,
                         confidence=confidence,
                     )
-                    sleep_for = min(
-                        self.control_period,
-                        max(0.0, deadline - time.monotonic()),
-                    )
-                    time.sleep(sleep_for)
-
-                    observation = self.latest_detection()
-                    if observation is not None:
-                        center_x, confidence, width, height = observation
-                        camera_angle = self.latest_camera_angle()
-                        if camera_angle is not None:
-                            target_bearing = bearing_from_detection(
-                                camera_angle,
-                                center_x,
-                                self.camera_fov_deg,
-                            )
-                            bbox_area = width * height
-                            target = (target_bearing, confidence, bbox_area)
-                        continue
-
-                    self.publish_drive(0.0, 0.0)
-                    lost_at = time.monotonic()
-                    while (
-                        time.monotonic() < deadline
-                        and not goal_handle.is_cancel_requested
-                        and time.monotonic() - lost_at < self.observation_timeout
-                    ):
-                        time.sleep(0.05)
-                        observation = self.latest_detection()
-                        if observation is not None:
-                            break
-
-                    if observation is None:
-                        self.get_logger().info("TNT lost; restarting camera sweep")
+                    camera_angle = self.latest_camera_angle()
+                    if camera_angle is None:
+                        self.publish_drive(0.0, 0.0)
                         target = self.search_until_found(
                             goal_handle,
                             deadline,
                             float(goal.scan_rate_deg_s),
                         )
                         target_acquired = target is not None or target_acquired
-                    else:
-                        center_x, confidence, width, height = observation
-                        camera_angle = self.latest_camera_angle()
-                        if camera_angle is None:
-                            target = None
-                        else:
-                            target_bearing = bearing_from_detection(
-                                camera_angle,
-                                center_x,
-                                self.camera_fov_deg,
-                            )
-                            bbox_area = width * height
-                            target = (target_bearing, confidence, bbox_area)
+                        continue
+
+                    # The servo command is incremental; aim at the absolute
+                    # camera yaw calculated from the target detection.
+                    camera_delta = target_bearing - camera_angle
+                    if abs(camera_delta) > self.camera_alignment_tolerance:
+                        self.publish_camera_delta(camera_delta)
+
+                    aligned = self.wait_for_camera_alignment(
+                        goal_handle,
+                        deadline,
+                        target_bearing,
+                        throttle,
+                        steering,
+                        confidence,
+                    )
+                    if not aligned:
+                        break
+
+                    # Only use detections published after the camera has
+                    # reached the previous bearing.
+                    sequence, _, _ = self.detection_snapshot()
+                    target = self.wait_for_reacquisition(
+                        goal_handle,
+                        deadline,
+                        sequence,
+                        target_bearing,
+                        throttle,
+                        steering,
+                        confidence,
+                    )
+
+                    if target is None:
+                        self.publish_drive(0.0, 0.0)
+                        if (
+                            goal_handle.is_cancel_requested
+                            or time.monotonic() >= deadline
+                        ):
+                            break
+                        self.get_logger().info(
+                            "TNT not reacquired after camera alignment; "
+                            "restarting camera sweep"
+                        )
+                        target = self.search_until_found(
+                            goal_handle,
+                            deadline,
+                            float(goal.scan_rate_deg_s),
+                        )
+                        target_acquired = target is not None or target_acquired
 
                 if (
                     target_acquired
@@ -418,15 +435,108 @@ class TntSearchActionServer(Node):
             time.sleep(0.05)
         return None
 
+    def wait_for_camera_alignment(
+        self,
+        goal_handle,
+        deadline,
+        target_angle,
+        throttle,
+        steering,
+        confidence,
+    ):
+        """Keep driving until the commanded camera angle is reached."""
+        while time.monotonic() < deadline:
+            if goal_handle.is_cancel_requested:
+                return False
+
+            camera_angle = self.latest_camera_angle()
+            if (
+                camera_angle is not None
+                and abs(target_angle - camera_angle)
+                <= self.camera_alignment_tolerance
+            ):
+                return True
+
+            self.publish_drive(throttle, steering)
+            self.publish_feedback(
+                goal_handle,
+                phase="aligning_camera",
+                scan_progress=1.0,
+                target_bearing=target_angle,
+                confidence=confidence,
+            )
+            time.sleep(
+                min(
+                    self.control_period,
+                    max(0.0, deadline - time.monotonic()),
+                )
+            )
+        return False
+
+    def wait_for_reacquisition(
+        self,
+        goal_handle,
+        deadline,
+        previous_sequence,
+        previous_bearing,
+        throttle,
+        steering,
+        confidence,
+    ):
+        """Wait for two fresh detections after the camera finishes moving."""
+        wait_deadline = min(
+            deadline,
+            time.monotonic() + self.observation_timeout,
+        )
+        last_sequence = previous_sequence
+        consecutive_detections = 0
+
+        while time.monotonic() < wait_deadline:
+            if goal_handle.is_cancel_requested:
+                return None
+
+            sequence, observation, stamp = self.detection_snapshot()
+            if sequence != last_sequence:
+                last_sequence = sequence
+                if (
+                    observation is not None
+                    and time.monotonic() - stamp <= self.observation_timeout
+                ):
+                    consecutive_detections += 1
+                else:
+                    consecutive_detections = 0
+
+            if consecutive_detections >= 2 and observation is not None:
+                camera_angle = self.latest_camera_angle()
+                if camera_angle is None:
+                    return None
+                center_x, confidence, width, height = observation
+                target_bearing = bearing_from_detection(
+                    camera_angle,
+                    center_x,
+                    self.camera_fov_deg,
+                )
+                return target_bearing, confidence, width * height
+
+            self.publish_drive(throttle, steering)
+            self.publish_feedback(
+                goal_handle,
+                phase="approaching",
+                scan_progress=1.0,
+                target_bearing=previous_bearing,
+                confidence=confidence,
+            )
+            time.sleep(
+                min(
+                    self.control_period,
+                    max(0.0, wait_deadline - time.monotonic()),
+                )
+            )
+        return None
+
     def latest_camera_angle(self):
         with self._state_lock:
             return self._camera_angle
-
-    def latest_detection(self):
-        _, observation, stamp = self.detection_snapshot()
-        if observation is None or time.monotonic() - stamp > self.observation_timeout:
-            return None
-        return observation
 
     def detection_snapshot(self):
         with self._state_lock:

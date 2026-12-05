@@ -15,6 +15,9 @@ def generate_launch_description():
     udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
     minimum_confidence = LaunchConfiguration("minimum_confidence")
+    camera_alignment_tolerance_deg = LaunchConfiguration(
+        "camera_alignment_tolerance_deg"
+    )
     vesc_package_share = get_package_share_directory(
         "ucsd_robocar_actuator2_pkg"
     )
@@ -45,6 +48,13 @@ def generate_launch_description():
                 "minimum_confidence",
                 default_value="0.5",
                 description="Minimum confidence for using a received TNT detection",
+            ),
+            DeclareLaunchArgument(
+                "camera_alignment_tolerance_deg",
+                default_value="1.0",
+                description=(
+                    "Allowed camera angle error before checking for TNT again"
+                ),
             ),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(vesc_launch)
@@ -79,6 +89,9 @@ def generate_launch_description():
                     {
                         "camera_fov_deg": camera_fov_deg,
                         "minimum_confidence": minimum_confidence,
+                        "camera_alignment_tolerance_deg": (
+                            camera_alignment_tolerance_deg
+                        ),
                     }
                 ],
             ),
