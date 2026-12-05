@@ -19,14 +19,17 @@ inside Docker and publish directly to ROS. Select the controller input with
    `/camera/manual_servo_angle` and publishes camera yaw relative to the car on
    `/camera/relative_angle`. Its gear mapping turns the servo's 0–270 degree
    travel into a 360-degree camera sweep.
-4. The action stops the car, moves the camera to the +180-degree end of its
-   range, then sweeps 360 degrees toward -180 degrees. It confirms a target
-   over multiple detection updates and combines camera yaw with the TNT's
-   horizontal image offset and camera field of view to estimate the bearing.
+4. On a goal, the action uses the tested v2 camera controller: stop the car,
+   position toward +180 degrees, sweep, pause on a strong candidate, confirm
+   three fresh detections after settling, then center TNT using small corrections.
+   Later sweeps reverse at the camera endpoints. It combines camera yaw with
+   image offset and field of view to estimate the car-relative bearing.
 5. The action publishes throttle and steering requests on `/movement/request`.
    If the target is behind the car, it backs toward it; otherwise it drives
-   forward while steering toward the bearing. If detection is lost, it stops
-   and resumes searching.
+   forward while steering toward the bearing. Driving starts only after camera
+   alignment. The car pauses during camera corrections and their settling waits,
+   or whenever detections are missing/stale, and resumes after fresh alignment.
+   Sustained target loss resumes searching with the car stopped.
 6. `movement` clamps throttle and steering and publishes
    `geometry_msgs/Twist` on `/cmd_vel`. The included UCSD `vesc_twist_node`
    translates `linear.x` to VESC motor RPM and `angular.z` to the car steering
@@ -140,10 +143,90 @@ latency: the UDP send timestamp excludes capture/inference time, and the direct
 array has no timestamp. These tests compare the complete pipelines, including
 their different queue and polling settings, rather than isolating UDP cost.
 
+## Main action with tested v2 tracking
+
+`tnt_search.launch.py` now embeds the same camera controller used by the v2
+test inside the action server. Do not run `tnt_scan_stage_v2` alongside it:
+the action owns camera commands while a goal is active. Without a goal, it
+does not scan or drive. The servo still centers itself when its node starts.
+
+The action uses the tested defaults: pause confidence 0.7, three confirmation
+updates, initial settling 0.3 seconds, correction gain 0.25, maximum correction
+2 degrees, tracking settling 0.6 seconds, centered tolerance 3 degrees, and
+restart tolerance 5 degrees. These settings are exposed as launch arguments
+with the same names used by the standalone test. Continuous tracking is
+required by the driving action. The goal supplies the scan rate and throttle.
+
+The car remains stopped through positioning, scanning, confirmation, and
+initial centering. While approaching it stops before every camera correction,
+waits for the acknowledged movement interval and tracking settling delay, and
+requires a newly received centered observation before driving again. Empty or
+stale detections stop movement on the next control cycle (default 0.05 seconds;
+stopped streams become stale after 0.5 seconds). A one-second target loss
+resumes search. Cancellation, timeout, shutdown, and exceptions send a stop.
+Each new goal requires new confirmation; the camera is not swept after a goal
+finishes. The movement adapter's existing watchdog remains active.
+
+The forward/reverse steering calculation is unchanged, including its switch
+at a bearing of +/-90 degrees. Box area remains a stopping proxy, not measured
+distance. The camera-only lock was observed on hardware; the integrated driving
+sequence has software coverage and still needs a low-speed hardware test.
+
+### Run the integrated action with direct detections
+
+Stop the standalone scan launch before starting the full action launch. Keep
+only one detector using the OAK-D. On the `action` branch inside Docker:
+
+```bash
+cd /home/projects/ros2_ws &&
+git pull --ff-only origin action &&
+source_ros2 &&
+export ROS_DOMAIN_ID=7 &&
+colcon build --packages-up-to search_and_destroy &&
+source install/setup.bash
+```
+
+Use the direct detector command in "Compare UDP and direct detection" above,
+with `export ROS_DOMAIN_ID=7` in its terminal. In a second Docker terminal:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 launch search_and_destroy tnt_search.launch.py detection_source:=direct
+```
+
+This full launch starts the camera servo, movement adapter, action server,
+and VESC driver. It uses the persistent Arduino and VESC paths described below.
+Saved Pi-side VESC customizations are not automatically restored from a stash;
+resolve any driver connection error before sending a goal.
+
+In a third sourced Docker terminal, start a low-speed goal:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 action send_goal /search_tnt \
+  search_and_destroy_interfaces/action/SearchTnt \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.02, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
+  --feedback
+```
+
+Unlike the camera-only test, this goal can drive the car forward or backward.
+Feedback includes `confirming`, `aligning`, `waiting_for_detection`, and
+`approaching`, plus the search phases. `/tnt_debug/scan_v2` still shows the
+camera tracker details and reports `publishes_car_commands: true` for the
+integrated server. Do not confuse image centering with pointing the car toward
+TNT: the car-relative bearing also includes camera yaw.
+
 ## V2 camera-only scan with early pause
 
 `tnt_scan_stage_v2` is a separate experiment based on the `debug-tools`
-camera tracking stage. It does not change `/search_tnt` or command the car.
+camera tracking stage. The standalone executable never commands the car;
+the main action now reuses its controller as described above.
 Select `detection_source:=udp` (default, receiver JSON) or
 `detection_source:=direct` (in-container detector array). Only the selected
 input is subscribed to. Confirmation and tracking settings are identical.
@@ -318,7 +401,8 @@ ros2 action send_goal /search_tnt \
 
 The goal sets scan rate in degrees per second, maximum absolute throttle,
 normalized box-area stop threshold, and total timeout. Feedback reports the
-current phase (`positioning_camera`, `scanning`, or `approaching`), scan
+current phase (`waiting_for_camera`, `positioning_camera`, `scanning`,
+`confirming`, `aligning`, `waiting_for_detection`, or `approaching`), scan
 progress, bearing, and confidence. The action accepts cancellation and sends a
 stop command when it finishes.
 

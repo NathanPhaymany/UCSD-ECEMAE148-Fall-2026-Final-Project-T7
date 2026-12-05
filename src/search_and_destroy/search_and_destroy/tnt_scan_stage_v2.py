@@ -18,8 +18,9 @@ from .tnt_approach import bearing_from_detection, wrap_degrees
 class TntScanStageV2(Node):
     """Pan the camera to find TNT, then center and track it without driving."""
 
-    def __init__(self):
-        super().__init__("tnt_scan_stage_v2")
+    def __init__(self, node_name="tnt_scan_stage_v2", autonomous=True):
+        super().__init__(node_name)
+        self.publishes_car_commands = False
         self.declare_parameter("detection_source", "udp")
         self.detection_source = str(self.get_parameter("detection_source").value)
         if self.detection_source not in ("udp", "direct"):
@@ -141,9 +142,9 @@ class TntScanStageV2(Node):
             str(self.get_parameter("debug_topic").value),
             10,
         )
-        self.timer = self.create_timer(0.05, self.control_loop)
+        self.timer = self.create_timer(0.05, self.control_loop) if autonomous else None
         self.get_logger().info(
-            "Standalone TNT scan stage ready; it only commands the camera. "
+            "V2 camera tracker ready. "
             f"Detection source: {self.detection_source} on "
             f"{self.get_parameter('detection_topic').value}. "
             f"Status is published on {self.get_parameter('debug_topic').value}."
@@ -189,6 +190,21 @@ class TntScanStageV2(Node):
             self.camera_angle = float(msg.data)
             self.camera_angle_sequence += 1
 
+    def reset_search(self):
+        """Restart acquisition while preserving any outstanding camera ACK wait."""
+        self.confirmation.reset(self.detection_sequence)
+        self.alignment.reset()
+        self.consecutive_detections = 0
+        self.last_target_stamp = 0.0
+        self.state = "waiting_for_camera"
+        self.status = "waiting_for_camera_angle"
+        self.scan_direction = -1.0
+        self.target_bearing = None
+        self.alignment_error = None
+        self.target_center_x = None
+        self.target_confidence = None
+        self._last_state_log = None
+
     def detection_callback(self, msg):
         parser = (parse_tnt_observation if self.detection_source == "udp"
                   else parse_direct_observation)
@@ -228,6 +244,7 @@ class TntScanStageV2(Node):
                 self.last_target_stamp = self.observation_stamp
             elif now - self.last_target_stamp > self.target_lost_timeout:
                 self.consecutive_detections = 0
+                self.confirmation.reset(self.detection_sequence)
                 self.processed_detection_sequence = self.detection_sequence
                 self._set_state("scanning", "target_lost_resuming_scan")
             return
@@ -378,7 +395,7 @@ class TntScanStageV2(Node):
                 self.acquire_frames,
             ),
             "track_while_locked": self.track_while_locked,
-            "publishes_car_commands": False,
+            "publishes_car_commands": self.publishes_car_commands,
             "detection_source": self.detection_source,
             "pause_confidence": self.confirmation.pause_confidence,
             "confirmation_count": self.confirmation.count,

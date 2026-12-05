@@ -9,9 +9,24 @@ from launch.conditions import LaunchConfigurationEquals
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    tracking_defaults = {
+        "pause_confidence": "0.7",
+        "settle_sec": "0.3",
+        "confirmation_timeout_sec": "1.5",
+        "retry_delay_sec": "0.5",
+        "scan_step_deg": "2.5",
+        "align_gain": "0.25",
+        "max_align_step_deg": "2.0",
+        "tracking_settle_sec": "0.6",
+        "align_tolerance_deg": "3.0",
+        "align_resume_tolerance_deg": "5.0",
+        "observation_timeout_sec": "0.5",
+        "target_lost_timeout_sec": "1.0",
+    }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
@@ -28,6 +43,9 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            *[DeclareLaunchArgument(name, default_value=value)
+              for name, value in tracking_defaults.items()],
+            DeclareLaunchArgument("acquire_frames", default_value="3"),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -92,6 +110,13 @@ def generate_launch_description():
                         "camera_fov_deg": camera_fov_deg,
                         "minimum_confidence": minimum_confidence,
                         "detection_source": detection_source,
+                        **{
+                            name: ParameterValue(LaunchConfiguration(name), value_type=float)
+                            for name in tracking_defaults
+                        },
+                        "acquire_frames": ParameterValue(
+                            LaunchConfiguration("acquire_frames"), value_type=int,
+                        ),
                     }
                 ],
             ),

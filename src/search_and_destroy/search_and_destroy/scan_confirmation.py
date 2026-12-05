@@ -26,12 +26,16 @@ class ScanConfirmation:
         self.acquire_frames = acquire_frames
         self.minimum_confidence = minimum_confidence
         self.observation_timeout = observation_timeout
+        self.reset()
+
+    def reset(self, sequence=-1):
+        """Start a new search without carrying an old candidate or frame count."""
         self.active = False
         self.count = 0
         self.ready_at = None
         self.deadline = 0.0
         self.retry_at = 0.0
-        self.last_sequence = -1
+        self.last_sequence = sequence
 
     def update(self, now, sequence, stamp, confidence, camera_ready):
         """Return paused, confirmed, expired, or None for the current update.

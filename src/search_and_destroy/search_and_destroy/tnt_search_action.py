@@ -1,6 +1,5 @@
-"""ROS 2 action server for scanning, locating, and approaching a TNT target."""
+"""Search/approach action using the same camera controller as the v2 test."""
 
-import json
 import math
 import threading
 import time
@@ -10,182 +9,54 @@ from geometry_msgs.msg import Twist
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
 from search_and_destroy_interfaces.action import SearchTnt
-from std_msgs.msg import Float32, Float32MultiArray, String
 
 from .tnt_approach import approach_command, bearing_from_detection
+from .tnt_scan_stage_v2 import TntScanStageV2
 
 
-class TntSearchActionServer(Node):
-    """Coordinate the camera servo, YOLO detections, and car steering."""
+class TntSearchActionServer(TntScanStageV2):
+    """Own camera and movement commands only while a search goal is active."""
 
     def __init__(self):
-        super().__init__("tnt_search_action_server")
+        self._state_lock = threading.RLock()
+        self._stopping = threading.Event()
+        # No autonomous timer: the action loop advances the tested v2 tracker.
+        super().__init__(node_name="tnt_search_action_server", autonomous=False)
+        self.publishes_car_commands = True
+        if not self.track_while_locked:
+            raise ValueError("The driving action requires track_while_locked=true")
         self.declare_parameter("action_name", "/search_tnt")
-        self.declare_parameter("detection_source", "udp")
-        detection_source = str(self.get_parameter("detection_source").value)
-        if detection_source not in ("udp", "direct"):
-            raise ValueError("detection_source must be 'udp' or 'direct'")
-        self.declare_parameter(
-            "detection_topic",
-            "/tnt_detection" if detection_source == "udp" else "/tnt/detection",
-        )
-        self.declare_parameter("camera_angle_topic", "/camera/relative_angle")
-        self.declare_parameter("camera_command_topic", "/camera/manual_servo_angle")
         self.declare_parameter("movement_request_topic", "/movement/request")
-        self.declare_parameter("camera_fov_deg", 70.0)
-        self.declare_parameter("minimum_confidence", 0.5)
-        self.declare_parameter("observation_timeout_sec", 0.5)
-        self.declare_parameter("scan_step_deg", 3.0)
-        self.declare_parameter("control_period_sec", 0.1)
-
-        self.observation_timeout = float(
-            self.get_parameter("observation_timeout_sec").value
-        )
-        self.scan_step_deg = float(self.get_parameter("scan_step_deg").value)
+        self.declare_parameter("control_period_sec", 0.05)
         self.control_period = float(self.get_parameter("control_period_sec").value)
-        self.camera_fov_deg = float(self.get_parameter("camera_fov_deg").value)
-        self.minimum_confidence = float(
-            self.get_parameter("minimum_confidence").value
-        )
-        if self.observation_timeout <= 0.0:
-            raise ValueError("observation_timeout_sec must be positive")
-        if self.scan_step_deg <= 0.0 or self.control_period <= 0.0:
-            raise ValueError("scan_step_deg and control_period_sec must be positive")
-        if not 0.0 < self.camera_fov_deg < 180.0:
-            raise ValueError("camera_fov_deg must be between 0 and 180")
-        if not 0.0 <= self.minimum_confidence <= 1.0:
-            raise ValueError("minimum_confidence must be between 0 and 1")
-
-        self.camera_publisher = self.create_publisher(
-            Float32,
-            str(self.get_parameter("camera_command_topic").value),
-            10,
-        )
+        if not math.isfinite(self.control_period) or not 0 < self.control_period <= 0.1:
+            raise ValueError("control_period_sec must be in (0, 0.1]")
         self.movement_publisher = self.create_publisher(
-            Twist,
-            str(self.get_parameter("movement_request_topic").value),
-            10,
+            Twist, str(self.get_parameter("movement_request_topic").value), 10,
         )
-
-        self._state_lock = threading.Lock()
-        self._camera_angle = None
-        self._camera_angle_stamp = 0.0
-        self._detection = None
-        self._detection_stamp = 0.0
-        self._detection_sequence = 0
         self._goal_active = False
-
-        angle_qos = QoSProfile(
-            depth=1,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-        )
-        self.angle_subscription = self.create_subscription(
-            Float32,
-            str(self.get_parameter("camera_angle_topic").value),
-            self.camera_angle_callback,
-            angle_qos,
-        )
-        self.detection_subscription = self.create_subscription(
-            String if detection_source == "udp" else Float32MultiArray,
-            str(self.get_parameter("detection_topic").value),
-            (self.detection_callback if detection_source == "udp"
-             else self.direct_detection_callback),
-            1,
-        )
-        self.get_logger().info(
-            f"Detection source: {detection_source} on "
-            f"{self.get_parameter('detection_topic').value}"
-        )
-
         self.action_server = ActionServer(
-            self,
-            SearchTnt,
-            str(self.get_parameter("action_name").value),
+            self, SearchTnt, str(self.get_parameter("action_name").value),
             execute_callback=self.execute_callback,
             goal_callback=self.goal_callback,
             cancel_callback=self.cancel_callback,
             callback_group=ReentrantCallbackGroup(),
         )
-        self.get_logger().info(
-            f"TNT search action ready at "
-            f"{self.get_parameter('action_name').value}"
-        )
+        self.get_logger().info("TNT search action ready with v2 camera tracking")
 
     def camera_angle_callback(self, msg):
-        if not math.isfinite(msg.data):
-            return
         with self._state_lock:
-            self._camera_angle = float(msg.data)
-            self._camera_angle_stamp = time.monotonic()
+            super().camera_angle_callback(msg)
 
     def detection_callback(self, msg):
-        observation = None
-        try:
-            packet = json.loads(msg.data)
-            target = packet.get("target")
-            if (
-                packet.get("stream_alive") is True
-                and packet.get("receiver_status") == "receiving"
-                and packet.get("detected") is True
-                and isinstance(target, dict)
-            ):
-                box = target.get("bbox")
-                if isinstance(box, dict):
-                    center_x = float(target["center_x"])
-                    confidence = float(target["confidence"])
-                    xmin = float(box["xmin"])
-                    ymin = float(box["ymin"])
-                    xmax = float(box["xmax"])
-                    ymax = float(box["ymax"])
-                    values = (center_x, confidence, xmin, ymin, xmax, ymax)
-                    if (
-                        all(math.isfinite(value) for value in values)
-                        and 0.0 <= center_x <= 1.0
-                        and self.minimum_confidence <= confidence <= 1.0
-                        and 0.0 <= xmin < xmax <= 1.0
-                        and 0.0 <= ymin < ymax <= 1.0
-                    ):
-                        observation = (
-                            center_x,
-                            confidence,
-                            xmax - xmin,
-                            ymax - ymin,
-                        )
-        except (ValueError, TypeError, KeyError, AttributeError):
-            # Malformed packets clear the observation and therefore stop motion.
-            observation = None
-
-        self.store_detection(observation)
-
-    def direct_detection_callback(self, msg):
-        """Accept normalized boxes from the in-container detector."""
-        observation = None
-        try:
-            if len(msg.data) == 4:
-                center_x, confidence, width, height = map(float, msg.data)
-                if (
-                    all(math.isfinite(value) for value in
-                        (center_x, confidence, width, height))
-                    and 0.0 <= center_x <= 1.0
-                    and self.minimum_confidence <= confidence <= 1.0
-                    and 0.0 < width <= 1.0
-                    and 0.0 < height <= 1.0
-                ):
-                    observation = (center_x, confidence, width, height)
-        except (ValueError, TypeError, AttributeError):
-            pass
-        # Empty or malformed messages clear the target, as UDP status packets do.
-        self.store_detection(observation)
-
-    def store_detection(self, observation):
-        """Use the same freshness and sequencing rules for either source."""
         with self._state_lock:
-            self._detection = observation
-            self._detection_stamp = time.monotonic()
-            self._detection_sequence += 1
+            super().detection_callback(msg)
+
+    def _send_camera_delta(self, delta, now):
+        # Stop an existing approach before starting a camera correction/sweep.
+        self.publish_drive(0.0, 0.0)
+        super()._send_camera_delta(delta, now)
 
     def goal_callback(self, goal):
         values = (
@@ -213,7 +84,7 @@ class TntSearchActionServer(Node):
             return GoalResponse.REJECT
 
         with self._state_lock:
-            if self._goal_active:
+            if self._goal_active or self._stopping.is_set():
                 return GoalResponse.REJECT
             self._goal_active = True
         return GoalResponse.ACCEPT
@@ -231,111 +102,68 @@ class TntSearchActionServer(Node):
         message = "Search timed out before the TNT reached the stopping threshold."
         target_bearing = 0.0
         confidence = 0.0
-
         self.publish_drive(0.0, 0.0)
-        self.get_logger().info("Starting TNT camera search")
         try:
-            camera_angle = self.wait_for_camera_angle(goal_handle, deadline)
-            if camera_angle is None:
-                message = "No recent camera angle received from the servo node."
-            else:
-                target = self.search_until_found(
-                    goal_handle,
-                    deadline,
-                    float(goal.scan_rate_deg_s),
-                )
-                target_acquired = target is not None
-
-                while target is not None and time.monotonic() < deadline:
-                    if goal_handle.is_cancel_requested:
-                        break
-
-                    target_bearing, confidence, bbox_area = target
-                    throttle, steering, arrived = approach_command(
-                        target_bearing,
-                        bbox_area,
-                        float(goal.approach_speed),
-                        float(goal.stop_bbox_area),
-                    )
-                    if arrived:
-                        success = True
-                        message = "TNT reached the configured image-size threshold."
-                        break
-
-                    self.publish_drive(throttle, steering)
-                    self.publish_feedback(
-                        goal_handle,
-                        phase="approaching",
-                        scan_progress=1.0,
-                        target_bearing=target_bearing,
-                        confidence=confidence,
-                    )
-                    sleep_for = min(
-                        self.control_period,
-                        max(0.0, deadline - time.monotonic()),
-                    )
-                    time.sleep(sleep_for)
-
-                    observation = self.latest_detection()
-                    if observation is not None:
-                        center_x, confidence, width, height = observation
-                        camera_angle = self.latest_camera_angle()
-                        if camera_angle is not None:
-                            target_bearing = bearing_from_detection(
-                                camera_angle,
-                                center_x,
-                                self.camera_fov_deg,
-                            )
-                            bbox_area = width * height
-                            target = (target_bearing, confidence, bbox_area)
-                        continue
-
-                    self.publish_drive(0.0, 0.0)
-                    lost_at = time.monotonic()
-                    while (
-                        time.monotonic() < deadline
-                        and not goal_handle.is_cancel_requested
-                        and time.monotonic() - lost_at < self.observation_timeout
-                    ):
-                        time.sleep(0.05)
-                        observation = self.latest_detection()
-                        if observation is not None:
-                            break
-
-                    if observation is None:
-                        self.get_logger().info("TNT lost; restarting camera sweep")
-                        target = self.search_until_found(
-                            goal_handle,
-                            deadline,
-                            float(goal.scan_rate_deg_s),
+            with self._state_lock:
+                self.reset_search()
+                self.scan_rate = float(goal.scan_rate_deg_s)
+            while (rclpy.ok() and not self._stopping.is_set()
+                   and time.monotonic() < deadline):
+                if goal_handle.is_cancel_requested:
+                    break
+                with self._state_lock:
+                    self.control_loop()
+                    now = time.monotonic()
+                    target_acquired = target_acquired or self.state == "aligning"
+                    fresh = (self.observation is not None
+                             and 0 <= now - self.observation_stamp <= self.observation_timeout)
+                    phase = self.state
+                    throttle = steering = 0.0
+                    # No driving during acquisition, camera corrections, their
+                    # settling windows, missing ACKs, or absent/stale detections.
+                    if (fresh and self.camera_angle is not None
+                            and self.state == "aligning" and self.status == "aligned"
+                            and self.alignment.centered and not self.alignment.pending
+                            and not self.awaiting_camera_feedback):
+                        center_x, confidence, width, height = self.observation
+                        target_bearing = bearing_from_detection(
+                            self.camera_angle, center_x, self.camera_fov,
                         )
-                        target_acquired = target is not None or target_acquired
-                    else:
-                        center_x, confidence, width, height = observation
-                        camera_angle = self.latest_camera_angle()
-                        if camera_angle is None:
-                            target = None
-                        else:
-                            target_bearing = bearing_from_detection(
-                                camera_angle,
-                                center_x,
-                                self.camera_fov_deg,
-                            )
-                            bbox_area = width * height
-                            target = (target_bearing, confidence, bbox_area)
+                        throttle, steering, success = approach_command(
+                            target_bearing, width * height,
+                            float(goal.approach_speed), float(goal.stop_bbox_area),
+                        )
+                        phase = "approaching"
+                    elif self.state == "aligning" and not fresh:
+                        phase = "waiting_for_detection"
+                    if self.state == "positioning":
+                        phase = "positioning_camera"
 
-                if (
-                    target_acquired
-                    and not success
-                    and not goal_handle.is_cancel_requested
-                ):
-                    message = (
-                        "TNT was detected, but the approach did not reach its "
-                        "stopping threshold before timeout."
-                    )
+                    # Cancellation/deadline may arrive during the tracker step.
+                    if (goal_handle.is_cancel_requested or self._stopping.is_set()
+                            or now >= deadline):
+                        throttle = steering = 0.0
+                        success = False
+                    self.publish_drive(throttle, steering)
+                    progress = self.scan_progress()
+                    self.publish_feedback(goal_handle, phase, progress,
+                                          target_bearing, confidence)
+                if success:
+                    message = "TNT reached the configured image-size threshold."
+                    break
+                self._stopping.wait(min(self.control_period,
+                                        max(0.0, deadline - time.monotonic())))
+            if goal_handle.is_cancel_requested:
+                success = False
+                message = "TNT search canceled."
+            elif self._stopping.is_set() or not rclpy.ok():
+                success = False
+                message = "TNT search stopped during shutdown."
+            elif target_acquired and not success:
+                message = "TNT was acquired, but approach did not finish before timeout."
         except Exception as error:
-            # Keep a failed action from leaving stale drive commands.
             self.get_logger().error(f"TNT search failed: {error}")
+            success = False
             message = f"TNT search failed: {error}"
         finally:
             self.publish_drive(0.0, 0.0)
@@ -355,127 +183,19 @@ class TntSearchActionServer(Node):
         self.get_logger().info(message)
         return result
 
-    def search_for_target(self, goal_handle, deadline, scan_rate_deg_s):
-        """Move to the scan start and sweep one full camera revolution."""
-        camera_angle = self.wait_for_camera_angle(goal_handle, deadline)
-        if camera_angle is None:
-            return None
+    def scan_progress(self):
+        if self.state == "aligning":
+            return 1.0
+        if self.camera_angle is None:
+            return 0.0
+        if self.state == "positioning" or self.scan_direction > 0:
+            return (self.camera_angle + 180.0) / 360.0
+        return (180.0 - self.camera_angle) / 360.0
 
-        step_size = min(
-            self.scan_step_deg,
-            scan_rate_deg_s * self.control_period,
-        )
-        last_sequence, _, _ = self.detection_snapshot()
-        consecutive_detections = 0
-
-        # The servo has a 360-degree camera range mapped to its 0..270-degree
-        # travel. Move to the +180-degree endpoint, then sweep to -180 degrees.
-        reposition = max(0.0, 180.0 - camera_angle)
-        scan_segments = (
-            (1.0, reposition, "positioning_camera"),
-            (-1.0, 360.0, "scanning"),
-        )
-        for direction, distance, phase in scan_segments:
-            travelled = 0.0
-            while travelled < distance and time.monotonic() < deadline:
-                if goal_handle.is_cancel_requested:
-                    return None
-                delta = min(step_size, distance - travelled)
-                self.publish_camera_delta(direction * delta)
-                sleep_for = min(
-                    delta / scan_rate_deg_s,
-                    max(0.0, deadline - time.monotonic()),
-                )
-                time.sleep(sleep_for)
-                travelled += delta
-
-                sequence, observation, stamp = self.detection_snapshot()
-                if sequence != last_sequence:
-                    last_sequence = sequence
-                    if (
-                        observation is not None
-                        and time.monotonic() - stamp <= self.observation_timeout
-                    ):
-                        consecutive_detections += 1
-                    else:
-                        consecutive_detections = 0
-                elif (
-                    observation is None
-                    or time.monotonic() - stamp > self.observation_timeout
-                ):
-                    consecutive_detections = 0
-
-                if consecutive_detections >= 2 and observation is not None:
-                    angle = self.latest_camera_angle()
-                    if angle is not None:
-                        center_x, confidence, width, height = observation
-                        bearing = bearing_from_detection(
-                            angle,
-                            center_x,
-                            self.camera_fov_deg,
-                        )
-                        self.publish_drive(0.0, 0.0)
-                        self.get_logger().info(
-                            f"TNT detected at {bearing:.1f} deg, "
-                            f"confidence {confidence:.2f}"
-                        )
-                        return bearing, confidence, width * height
-
-                progress = travelled / distance if distance > 0.0 else 1.0
-                self.publish_feedback(
-                    goal_handle,
-                    phase=phase,
-                    scan_progress=progress,
-                    target_bearing=0.0,
-                    confidence=0.0,
-                )
-        return None
-
-    def search_until_found(self, goal_handle, deadline, scan_rate_deg_s):
-        """Repeat full sweeps until a TNT is confirmed or the goal ends."""
-        while time.monotonic() < deadline and not goal_handle.is_cancel_requested:
-            target = self.search_for_target(
-                goal_handle,
-                deadline,
-                scan_rate_deg_s,
-            )
-            if target is not None:
-                return target
-        return None
-
-    def wait_for_camera_angle(self, goal_handle, deadline):
-        wait_deadline = min(deadline, time.monotonic() + 3.0)
-        while time.monotonic() < wait_deadline:
-            if goal_handle.is_cancel_requested:
-                return None
-            angle = self.latest_camera_angle()
-            if angle is not None:
-                return angle
-            time.sleep(0.05)
-        return None
-
-    def latest_camera_angle(self):
+    def stop(self):
+        self._stopping.set()
         with self._state_lock:
-            return self._camera_angle
-
-    def latest_detection(self):
-        _, observation, stamp = self.detection_snapshot()
-        if observation is None or time.monotonic() - stamp > self.observation_timeout:
-            return None
-        return observation
-
-    def detection_snapshot(self):
-        with self._state_lock:
-            return (
-                self._detection_sequence,
-                self._detection,
-                self._detection_stamp,
-            )
-
-    def publish_camera_delta(self, delta_deg):
-        msg = Float32()
-        msg.data = float(delta_deg)
-        self.camera_publisher.publish(msg)
+            self.publish_drive(0.0, 0.0)
 
     def publish_drive(self, throttle, steering):
         msg = Twist()
@@ -509,7 +229,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        node.publish_drive(0.0, 0.0)
+        node.stop()
         executor.shutdown()
         node.destroy_node()
         if rclpy.ok():

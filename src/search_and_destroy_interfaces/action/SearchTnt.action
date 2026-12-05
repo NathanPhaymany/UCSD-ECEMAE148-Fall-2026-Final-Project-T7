@@ -1,4 +1,4 @@
-# Goal: a complete sweep takes 360 / scan_rate_deg_s seconds.
+# Goal: requested camera sweep rate; confirmation/tracking waits add time.
 float32 scan_rate_deg_s
 # Maximum absolute throttle sent to the car; constrained to (0, 0.1].
 float32 approach_speed
