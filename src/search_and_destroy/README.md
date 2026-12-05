@@ -140,6 +140,70 @@ latency: the UDP send timestamp excludes capture/inference time, and the direct
 array has no timestamp. These tests compare the complete pipelines, including
 their different queue and polling settings, rather than isolating UDP cost.
 
+## V2 camera-only scan with early pause
+
+`tnt_scan_stage_v2` is a separate experiment based on the `debug-tools`
+camera tracking stage. It does not change `/search_tnt` or command the car.
+It currently consumes UDP receiver JSON, not the direct detection array.
+
+The camera pauses its sweep on the first fresh detection with confidence at
+least `pause_confidence` (default 0.7). It waits for the outstanding camera
+command's angle feedback and movement interval, then a `settle_sec` delay
+(0.3 seconds). Three distinct valid updates received after that delay, each
+at least `minimum_confidence` (0.5), confirm the target. The triggering frame
+does not count toward those three. Missing, stale, or low-confidence
+observations reset the count.
+
+Confirmation has a total deadline of `confirmation_timeout_sec` (1.5 seconds
+from the initial candidate). Failure resumes scanning, with a `retry_delay_sec`
+of 0.5 seconds before another candidate can pause it. Success switches to
+centering and continuous tracking, using the original 2-degree tolerance.
+Target loss resumes scanning after the tracking stage's 1-second loss timeout.
+
+Build and run in the sourced ROS container, with the Pi UDP detector running:
+
+```bash
+colcon build --packages-up-to search_and_destroy
+source install/setup.bash
+ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
+  pause_confidence:=0.7 settle_sec:=0.3 confirmation_timeout_sec:=1.5
+```
+
+This launch starts only the receiver, camera servo, and v2 stage. Stop other
+camera-command publishers and duplicate receivers/servo nodes first. If those
+dependencies are already running, run only the stage instead:
+
+```bash
+ros2 run search_and_destroy tnt_scan_stage_v2
+```
+
+Observe it from a separate sourced terminal:
+
+```bash
+ros2 topic echo /tnt_debug/scan_v2
+```
+
+Check `confirming` followed by `aligning`/`aligned` with a visible TNT; briefly
+show and remove the target to check `candidate_not_confirmed_resuming_scan`.
+Once aligned, move TNT sideways to check tracking, then remove it to check
+`target_lost_resuming_scan`. `confirmation_count` reports progress. The
+`camera_command_deg` field is the last command, not a command issued every
+debug update. Observe `/camera/manual_servo_angle` to check actual publishing.
+
+The pause stops new increments; it cannot cancel a move already sent. Servo
+feedback acknowledges commands, not measured physical arrival. Detections
+still lack capture-time camera angles: settling reduces motion overlap but
+does not guarantee delayed images have drained. Tune the settling delay and
+confirmation deadline against measured detector timing. This is not yet a
+validated fix for the driving behavior or a highest-confidence full-sweep search.
+
+The pure confirmation-policy tests can run without ROS from the repository root:
+
+```bash
+PYTHONPATH=src/search_and_destroy python -m unittest discover \
+  -s src/search_and_destroy/test -p test_scan_confirmation.py
+```
+
 ## Arduino serial connection
 
 The Arduino node and launch file default to the persistent USB ID above, so

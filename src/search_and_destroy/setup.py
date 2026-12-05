@@ -26,6 +26,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'tnt_scan_stage_v2 = search_and_destroy.tnt_scan_stage_v2:main',
             'movement = search_and_destroy.movement:main',
             'servo_turn = search_and_destroy.servo_turn_node:main',
             'tnt_detector = search_and_destroy.tnt_detection:main',
