@@ -130,7 +130,13 @@ class IterativeScan(Node):
 
     def _command(self, delta, now, rate=None):
         if abs(delta) < 1e-4:
-            return
+            return True
+        # The servo subscription is created after it has connected to and
+        # initialized the Arduino. Do not lose the first volatile command
+        # while launch is still establishing the ROS connection.
+        if self.camera_pub.get_subscription_count() < 1:
+            self.status = "waiting_for_servo_subscriber"
+            return False
         command = Float32()
         command.data = float(delta)
         self.camera_pub.publish(command)
@@ -140,6 +146,7 @@ class IterativeScan(Node):
         self.command_stamp = now
         self.next_move_at = now + abs(delta) / (rate or self.scan_rate)
         self.move_remaining = abs(delta)
+        return True
 
     def _camera_ready(self, now):
         if self.awaiting_feedback and self.camera_sequence != self.command_sequence:
@@ -147,6 +154,8 @@ class IterativeScan(Node):
         if self.awaiting_feedback:
             if now - self.command_stamp > self.feedback_timeout:
                 self.status = "camera_feedback_timeout"
+                self.state = "camera_fault"
+                self.awaiting_feedback = False
             return False
         return now >= self.next_move_at
 
@@ -159,6 +168,15 @@ class IterativeScan(Node):
         ready = self._camera_ready(now)
         fresh = (self.observation is not None
                  and 0 <= now - self.observation_stamp <= self.detection_timeout)
+
+        if self.state == "camera_fault":
+            self.publish_debug()
+            return
+
+        if self.camera_pub.get_subscription_count() < 1:
+            self.status = "waiting_for_servo_subscriber"
+            self.publish_debug()
+            return
 
         if self.state == "waiting_for_camera":
             self.state = "scanning"

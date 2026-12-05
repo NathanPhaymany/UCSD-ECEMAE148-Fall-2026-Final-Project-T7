@@ -22,6 +22,9 @@ corrections default to at most 45 degrees each. Set `max_correction_deg` to
 180 to allow a single full-range correction. If the candidate disappears
 before a fresh observation arrives, it resumes scanning. This stage publishes
 camera commands only; it does not start the movement adapter, VESC, or action.
+At startup it waits until the servo command subscriber is connected before
+sending the initial sweep move. A `camera_feedback_timeout` now halts in
+`camera_fault` rather than continuing with an unknown camera angle.
 
 Build on the `iterative-scan` branch inside the ROS container:
 
