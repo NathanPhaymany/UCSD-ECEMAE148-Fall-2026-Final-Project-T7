@@ -1,5 +1,89 @@
 # TNT Search and Approach
 
+## V3 iterative camera scan (iterative-scan branch)
+
+This experimental camera-only scan pauses the fast sweep when a fresh TNT
+detection reaches `trigger_confidence` (default 0.7). It estimates the target's
+absolute camera-relative centroid angle from the current camera yaw and image
+center. It then moves quickly toward that estimate, waits for servo feedback
+and settling, and obtains another centroid estimate. It repeats this move and
+verification until two successive centroid-angle estimates differ by no more
+than `verification_tolerance_deg` (default +/-5 degrees). It then holds the
+camera at state `locked`. This is iterative re-estimation, not a stored image
+capture angle; detections do not currently carry capture timestamps.
+
+The sweep and target correction use separate rates: `scan_rate_deg_s` defaults
+to 90 degrees/second and `centroid_move_rate_deg_s` defaults to 180. Locking
+depends only on consecutive centroid estimates, never simply on the camera
+being near one estimate.
+
+The sweep defaults to 90 degrees/second in 6-degree steps. Coarse centroid
+corrections default to at most 45 degrees each. Set `max_correction_deg` to
+180 to allow a single full-range correction. If the candidate disappears
+before a fresh observation arrives, it resumes scanning. This stage publishes
+camera commands only; it does not start the movement adapter, VESC, or action.
+
+Build on the `iterative-scan` branch inside the ROS container:
+
+```bash
+cd /home/projects/ros2_ws
+git switch iterative-scan
+git pull --ff-only origin iterative-scan
+source_ros2
+export ROS_DOMAIN_ID=7
+colcon build --packages-up-to search_and_destroy
+source install/setup.bash
+```
+
+Start the in-container detector in Docker terminal 1 (stop any Pi detector and
+other process using the OAK-D first):
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+cd model
+tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
+/home/projects/tnt_depthai_env/bin/python \
+  -m search_and_destroy.tnt_detection --ros-args \
+  -p model_path:=tnt-direct-test.tar.xz \
+  -p target_class_id:=0 -p minimum_confidence:=0.5
+```
+
+Start v3 in Docker terminal 2:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 launch search_and_destroy iterative_scan_v3.launch.py \
+  detection_source:=direct scan_rate_deg_s:=90.0 \
+  centroid_move_rate_deg_s:=180.0 scan_step_deg:=6.0 \
+  trigger_confidence:=0.7 verification_tolerance_deg:=5.0
+```
+
+Watch `/tnt_debug/iterative_scan` in Docker terminal 3:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 topic echo /tnt_debug/iterative_scan --field data
+```
+
+Expected progression: `scanning` → `verifying` → repeated `moving_to_centroid`
+and `settling_for_verification` → `locked` with `centroid_stable`. The packet
+reports the latest and previous centroid estimates, their verification count,
+camera angle, and last camera step. Stop the stage with Ctrl+C. Do not run v2,
+the full search action, or another camera publisher at the same time.
+
+This uses the camera servo's acknowledged yaw and detector output. Verification
+is limited by the detector's frame delay and the lack of capture-time camera
+angles; confirm lock visually and treat the tolerance as an estimate.
+
 This ROS 2 package provides the `/search_tnt` action, which searches for a TNT
 detection, estimates its bearing relative to the car, and approaches it. The
 detector can run on the Pi outside Docker and send detections over UDP, or run
