@@ -144,7 +144,9 @@ their different queue and polling settings, rather than isolating UDP cost.
 
 `tnt_scan_stage_v2` is a separate experiment based on the `debug-tools`
 camera tracking stage. It does not change `/search_tnt` or command the car.
-It currently consumes UDP receiver JSON, not the direct detection array.
+Select `detection_source:=udp` (default, receiver JSON) or
+`detection_source:=direct` (in-container detector array). Only the selected
+input is subscribed to. Confirmation and tracking settings are identical.
 
 The camera pauses its sweep on the first fresh detection with confidence at
 least `pause_confidence` (default 0.7). It waits for the outstanding camera
@@ -169,13 +171,63 @@ ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
   pause_confidence:=0.7 settle_sec:=0.3 confirmation_timeout_sec:=1.5
 ```
 
-This launch starts only the receiver, camera servo, and v2 stage. Stop other
+In UDP mode this launch starts only the receiver, camera servo, and v2 stage. Stop other
 camera-command publishers and duplicate receivers/servo nodes first. If those
 dependencies are already running, run only the stage instead:
 
 ```bash
 ros2 run search_and_destroy tnt_scan_stage_v2
 ```
+
+### V2 using the in-Docker detector
+
+Stop the Pi-host detector, standalone UDP receiver, and any previous camera
+scan launch first. Rebuild and source the overlay after pulling the update.
+Use the existing container with camera USB access and the existing
+`/home/projects/tnt_depthai_env` environment described above.
+
+In Docker terminal 1, start the detector (no car or camera-pan commands):
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+cd model
+tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
+/home/projects/tnt_depthai_env/bin/python \
+  -m search_and_destroy.tnt_detection --ros-args \
+  -p model_path:=tnt-direct-test.tar.xz \
+  -p target_class_id:=0 -p minimum_confidence:=0.5
+```
+
+In Docker terminal 2, start v2 with the same settings as the UDP test:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
+  detection_source:=direct scan_rate_deg_s:=15.0 \
+  pause_confidence:=0.7 minimum_confidence:=0.5 \
+  settle_sec:=0.3 acquire_frames:=3 confirmation_timeout_sec:=1.5
+```
+
+Direct mode launches only the servo and v2 stage. It does not start the UDP
+receiver, detector, VESC, movement adapter, or driving action. If the servo is
+already running, use only `ros2 run search_and_destroy tnt_scan_stage_v2
+--ros-args -p detection_source:=direct` instead of another launch.
+
+In another sourced Docker terminal with `ROS_DOMAIN_ID=7`, use
+`ros2 topic echo /tnt/detection` to inspect `[center_x, confidence, width, height]`
+or an empty array when no target qualifies. Use `ros2 topic hz /tnt/detection`
+to compare publication rates, and `/tnt_debug/scan_v2` to observe tracking.
+This compares whole detection pipelines, not just UDP overhead; capture-time
+angle synchronization and the existing tracking oscillation are not fixed by
+selecting direct input.
+
+### Observe either v2 input mode
 
 Observe it from a separate sourced terminal:
 

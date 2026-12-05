@@ -2,12 +2,14 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import LaunchConfigurationEquals
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    detection_source = LaunchConfiguration("detection_source")
     camera_serial_port = LaunchConfiguration("camera_serial_port")
     udp_port = LaunchConfiguration("udp_port")
     camera_fov_deg = LaunchConfiguration("camera_fov_deg")
@@ -20,6 +22,12 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "detection_source",
+                default_value="udp",
+                choices=["udp", "direct"],
+                description="Input source; start the selected detector separately",
+            ),
             DeclareLaunchArgument(
                 "camera_serial_port",
                 default_value="/dev/serial/by-id/usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00",
@@ -77,6 +85,7 @@ def generate_launch_description():
             Node(
                 package="search_and_destroy",
                 executable="udp_detection_receiver",
+                condition=LaunchConfigurationEquals("detection_source", "udp"),
                 name="udp_detection_receiver",
                 output="screen",
                 parameters=[{"udp_port": udp_port}],
@@ -101,6 +110,7 @@ def generate_launch_description():
                                          "confirmation_timeout_sec", "retry_delay_sec")
                         },
                         "camera_fov_deg": camera_fov_deg,
+                        "detection_source": detection_source,
                         "minimum_confidence": minimum_confidence,
                         "scan_rate_deg_s": ParameterValue(
                             scan_rate_deg_s,

@@ -7,9 +7,9 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Float32, Float32MultiArray, String
 
-from .detection_utils import parse_tnt_observation
+from .detection_utils import parse_direct_observation, parse_tnt_observation
 from .scan_confirmation import ScanConfirmation
 from .tnt_approach import bearing_from_detection, wrap_degrees
 
@@ -19,7 +19,14 @@ class TntScanStageV2(Node):
 
     def __init__(self):
         super().__init__("tnt_scan_stage_v2")
-        self.declare_parameter("detection_topic", "/tnt_detection")
+        self.declare_parameter("detection_source", "udp")
+        self.detection_source = str(self.get_parameter("detection_source").value)
+        if self.detection_source not in ("udp", "direct"):
+            raise ValueError("detection_source must be 'udp' or 'direct'")
+        self.declare_parameter(
+            "detection_topic",
+            "/tnt_detection" if self.detection_source == "udp" else "/tnt/detection",
+        )
         self.declare_parameter("camera_angle_topic", "/camera/relative_angle")
         self.declare_parameter("camera_command_topic", "/camera/manual_servo_angle")
         self.declare_parameter("debug_topic", "/tnt_debug/scan_v2")
@@ -107,7 +114,7 @@ class TntScanStageV2(Node):
             angle_qos,
         )
         self.detection_subscription = self.create_subscription(
-            String,
+            String if self.detection_source == "udp" else Float32MultiArray,
             str(self.get_parameter("detection_topic").value),
             self.detection_callback,
             10,
@@ -125,6 +132,8 @@ class TntScanStageV2(Node):
         self.timer = self.create_timer(0.05, self.control_loop)
         self.get_logger().info(
             "Standalone TNT scan stage ready; it only commands the camera. "
+            f"Detection source: {self.detection_source} on "
+            f"{self.get_parameter('detection_topic').value}. "
             f"Status is published on {self.get_parameter('debug_topic').value}."
         )
 
@@ -169,7 +178,9 @@ class TntScanStageV2(Node):
             self.camera_angle_sequence += 1
 
     def detection_callback(self, msg):
-        self.observation = parse_tnt_observation(
+        parser = (parse_tnt_observation if self.detection_source == "udp"
+                  else parse_direct_observation)
+        self.observation = parser(
             msg.data,
             self.minimum_confidence,
         )
@@ -378,6 +389,7 @@ class TntScanStageV2(Node):
             ),
             "track_while_locked": self.track_while_locked,
             "publishes_car_commands": False,
+            "detection_source": self.detection_source,
             "pause_confidence": self.confirmation.pause_confidence,
             "confirmation_count": self.confirmation.count,
         }
