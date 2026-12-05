@@ -174,27 +174,66 @@ sequence has software coverage and still needs a low-speed hardware test.
 
 ### Run the integrated action with direct detections
 
-Stop the standalone scan launch before starting the full action launch. Keep
-only one detector using the OAK-D. On the `action` branch inside Docker:
+This setup runs the OAK-D detector inside `robocar_team7`, then runs the
+integrated v2 search-and-approach action. The action stops the car for camera
+corrections and resumes when the target is centered. It uses a 4-degree tracking
+resume threshold so the camera corrects sooner after TNT drifts off-center.
+
+Stop any standalone camera scan, servo node, or other process using the OAK-D
+or VESC first. Open three Pi-host terminals. In the first, start the container
+and enter it:
 
 ```bash
-cd /home/projects/ros2_ws &&
-git pull --ff-only origin action &&
-source_ros2 &&
-export ROS_DOMAIN_ID=7 &&
-colcon build --packages-up-to search_and_destroy &&
+docker start robocar_team7
+docker exec -it robocar_team7 bash
+```
+
+In the other two Pi-host terminals, enter the already-running container:
+
+```bash
+docker exec -it robocar_team7 bash
+```
+
+In a Docker terminal, check out and build the `action` branch:
+
+```bash
+cd /home/projects/ros2_ws
+git status --short
+git fetch origin
+git switch action
+git pull --ff-only origin action
+source_ros2
+export ROS_DOMAIN_ID=7
+colcon build --packages-up-to search_and_destroy
 source install/setup.bash
 ```
 
-Use the direct detector command in "Compare UDP and direct detection" above,
-with `export ROS_DOMAIN_ID=7` in its terminal. In a second Docker terminal:
+In **Docker terminal 1**, start the in-container detector:
 
 ```bash
 cd /home/projects/ros2_ws
 source_ros2
 source install/setup.bash
 export ROS_DOMAIN_ID=7
-ros2 launch search_and_destroy tnt_search.launch.py detection_source:=direct
+cd model
+tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
+/home/projects/tnt_depthai_env/bin/python \
+  -m search_and_destroy.tnt_detection --ros-args \
+  -p model_path:=tnt-direct-test.tar.xz \
+  -p target_class_id:=0 \
+  -p minimum_confidence:=0.5
+```
+
+In **Docker terminal 2**, launch the full action stack with the 4-degree
+resume tolerance:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=direct align_resume_tolerance_deg:=4.0
 ```
 
 This full launch starts the camera servo, movement adapter, action server,
@@ -202,7 +241,7 @@ and VESC driver. It uses the persistent Arduino and VESC paths described below.
 Saved Pi-side VESC customizations are not automatically restored from a stash;
 resolve any driver connection error before sending a goal.
 
-In a third sourced Docker terminal, start a low-speed goal:
+In **Docker terminal 3**, send the search goal:
 
 ```bash
 cd /home/projects/ros2_ws
@@ -211,7 +250,7 @@ source install/setup.bash
 export ROS_DOMAIN_ID=7
 ros2 action send_goal /search_tnt \
   search_and_destroy_interfaces/action/SearchTnt \
-  "{scan_rate_deg_s: 15.0, approach_speed: 0.02, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.09, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
   --feedback
 ```
 
@@ -221,6 +260,8 @@ Feedback includes `confirming`, `aligning`, `waiting_for_detection`, and
 camera tracker details and reports `publishes_car_commands: true` for the
 integrated server. Do not confuse image centering with pointing the car toward
 TNT: the car-relative bearing also includes camera yaw.
+The action branch accepts `approach_speed` up to 0.1; use at most 0.09 with
+this version. A locally modified action server may have a different limit.
 
 ## V2 camera-only scan with early pause
 
