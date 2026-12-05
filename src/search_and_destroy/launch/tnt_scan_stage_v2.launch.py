@@ -81,7 +81,7 @@ def generate_launch_description():
                     ("confirmation_timeout_sec", "1.5"),
                     ("retry_delay_sec", "0.5"),
                     ("align_gain", "0.25"),
-                    ("max_align_step_deg", "2.0"),
+                    ("max_align_step_deg", "4.0"),
                     ("align_resume_tolerance_deg", "5.0"),
                     ("tracking_settle_sec", "0.6"),
                 )

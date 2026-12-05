@@ -246,8 +246,12 @@ centering and continuous tracking, using a 3-degree centered tolerance.
 Target loss resumes scanning after the tracking stage's 1-second loss timeout.
 
 Tracking now uses small, separated corrections to reduce the large oscillations
-observed with both UDP and direct input. Defaults are `align_gain:=0.25` and
-`max_align_step_deg:=2.0`. After each correction, the stage waits for camera
+observed with both UDP and direct input. The camera-only launch uses
+`align_gain:=0.25` and `max_align_step_deg:=4.0`. For a stationary-chassis
+comparison with the original response, pass `max_align_step_deg:=2.0` to the
+same launch. At 16° of image error these settings request 4° and 2° of pan,
+respectively. The full search action and standalone node default to 2°.
+After each correction, the stage waits for camera
 feedback and the movement interval, then `tracking_settle_sec:=0.6`, and requires
 a detection received after that settling window. It does not reuse detections
 received during the move/wait for the next correction. Once within
