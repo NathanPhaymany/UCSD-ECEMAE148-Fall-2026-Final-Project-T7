@@ -17,7 +17,10 @@ to 90 degrees/second and `centroid_move_rate_deg_s` defaults to 180. Locking
 depends only on consecutive centroid estimates, never simply on the camera
 being near one estimate.
 
-The sweep defaults to 90 degrees/second in 6-degree steps. Coarse centroid
+The camera starts centered at 0 degrees by default, then sweeps toward -180
+degrees and reverses at the limits. Set `initial_scan_angle_deg` to a different
+starting yaw if needed. The sweep defaults to 90 degrees/second in 6-degree
+steps. Coarse centroid
 corrections default to at most 45 degrees each. Set `max_correction_deg` to
 180 to allow a single full-range correction. If the candidate disappears
 before a fresh observation arrives, it resumes scanning. This stage publishes

@@ -34,7 +34,7 @@ def generate_launch_description():
         DeclareLaunchArgument("max_correction_deg", default_value="45.0"),
         DeclareLaunchArgument("detection_timeout_sec", default_value="1.0"),
         DeclareLaunchArgument("camera_feedback_timeout_sec", default_value="2.0"),
-        DeclareLaunchArgument("initial_scan_angle_deg", default_value="180.0"),
+        DeclareLaunchArgument("initial_scan_angle_deg", default_value="0.0"),
     ]
     return LaunchDescription(arguments + [
         Node(package="search_and_destroy", executable="udp_detection_receiver",

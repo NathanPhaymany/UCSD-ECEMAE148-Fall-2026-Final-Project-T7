@@ -37,7 +37,7 @@ class IterativeScan(Node):
         self.declare_parameter("max_correction_deg", 45.0)
         self.declare_parameter("detection_timeout_sec", 1.0)
         self.declare_parameter("camera_feedback_timeout_sec", 2.0)
-        self.declare_parameter("initial_scan_angle_deg", 180.0)
+        self.declare_parameter("initial_scan_angle_deg", 0.0)
 
         self.fov = float(self.get_parameter("camera_fov_deg").value)
         self.minimum_confidence = float(self.get_parameter("minimum_confidence").value)
@@ -109,8 +109,8 @@ class IterativeScan(Node):
             raise ValueError("settle time must be nonnegative and tolerance positive")
         if self.detection_timeout <= 0 or self.feedback_timeout <= 0:
             raise ValueError("timeouts must be positive")
-        if not 0 < self.initial_scan_angle <= 180:
-            raise ValueError("initial_scan_angle_deg must be in (0, 180]")
+        if not 0 <= self.initial_scan_angle <= 180:
+            raise ValueError("initial_scan_angle_deg must be in [0, 180]")
 
     def angle_callback(self, msg):
         if math.isfinite(msg.data):
@@ -181,7 +181,7 @@ class IterativeScan(Node):
         if self.state == "waiting_for_camera":
             self.state = "scanning"
             self.status = "scanning"
-            # Begin from +180 so the first sweep traverses the full range.
+            # Start from the requested yaw; zero begins at the camera center.
             self._issue_toward(self.initial_scan_angle - self.camera_angle, now)
             self.publish_debug()
             return
