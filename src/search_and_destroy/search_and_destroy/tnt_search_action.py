@@ -31,8 +31,8 @@ class TntSearchActionServer(TntScanStageV2):
         self.declare_parameter("control_period_sec", 0.05)
         self.declare_parameter("final_trigger_bottom_y", 0.90)
         self.declare_parameter("final_trigger_frames", 3)
-        self.declare_parameter("final_approach_speed", 0.09)
-        self.declare_parameter("final_approach_timeout_sec", 0.6)
+        self.declare_parameter("final_approach_speed", 0.4)
+        self.declare_parameter("final_approach_timeout_sec", 0.5)
         self.control_period = float(self.get_parameter("control_period_sec").value)
         self.final_trigger_bottom_y = float(
             self.get_parameter("final_trigger_bottom_y").value
@@ -53,8 +53,8 @@ class TntSearchActionServer(TntScanStageV2):
         if self.final_trigger_frames < 1:
             raise ValueError("final_trigger_frames must be at least 1")
         if (not math.isfinite(self.final_approach_speed)
-                or not 0.0 < self.final_approach_speed <= 0.1):
-            raise ValueError("final_approach_speed must be in (0, 0.1]")
+                or not 0.0 < self.final_approach_speed <= 0.5):
+            raise ValueError("final_approach_speed must be in (0, 0.5]")
         if (not math.isfinite(self.final_approach_timeout)
                 or not 0.0 < self.final_approach_timeout <= 1.0):
             raise ValueError("final_approach_timeout_sec must be in (0, 1]")
@@ -99,8 +99,8 @@ class TntSearchActionServer(TntScanStageV2):
         if not 0.1 <= goal.scan_rate_deg_s <= 90.0:
             self.get_logger().warning("scan_rate_deg_s must be in [0.1, 90]")
             return GoalResponse.REJECT
-        if not 0.0 < goal.approach_speed <= 0.1:
-            self.get_logger().warning("approach_speed must be in (0, 0.1]")
+        if not 0.0 < goal.approach_speed <= 0.5:
+            self.get_logger().warning("approach_speed must be in (0, 0.5]")
             return GoalResponse.REJECT
         if not 0.001 <= goal.stop_bbox_area <= 0.95:
             self.get_logger().warning("stop_bbox_area must be in [0.001, 0.95]")
@@ -269,7 +269,7 @@ class TntSearchActionServer(TntScanStageV2):
 
     def publish_drive(self, throttle, steering):
         msg = Twist()
-        msg.linear.x = float(max(-0.1, min(0.1, throttle)))
+        msg.linear.x = float(max(-0.5, min(0.5, throttle)))
         msg.angular.z = float(max(-1.0, min(1.0, steering)))
         self.movement_publisher.publish(msg)
 
