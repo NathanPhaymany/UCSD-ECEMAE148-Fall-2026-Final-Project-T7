@@ -9,7 +9,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float32, Float32MultiArray, String
 
-from .detection_utils import parse_direct_observation, parse_tnt_observation
+from .detection_utils import parse_direct_detection, parse_tnt_detection
 from .scan_confirmation import ScanConfirmation
 from .camera_alignment import CameraAlignment
 from .tnt_approach import bearing_from_detection, wrap_degrees
@@ -206,8 +206,8 @@ class TntScanStageV2(Node):
         self._last_state_log = None
 
     def detection_callback(self, msg):
-        parser = (parse_tnt_observation if self.detection_source == "udp"
-                  else parse_direct_observation)
+        parser = (parse_tnt_detection if self.detection_source == "udp"
+                  else parse_direct_detection)
         self.observation = parser(
             msg.data,
             self.minimum_confidence,
@@ -331,7 +331,7 @@ class TntScanStageV2(Node):
 
         error = None
         if self.observation is not None:
-            center_x, confidence, _width, _height = self.observation
+            center_x, confidence, _width, _height, _bottom_y = self.observation
             bearing = bearing_from_detection(
                 self.camera_angle, center_x, self.camera_fov,
             )
@@ -385,6 +385,8 @@ class TntScanStageV2(Node):
             "status": self.status,
             "camera_yaw_deg": self.camera_angle,
             "target_center_x": self.target_center_x,
+            "target_bottom_y": (
+                self.observation[4] if self.observation else None),
             "target_bearing_deg": self.target_bearing,
             "alignment_error_deg": self.alignment_error,
             "confidence": self.target_confidence,

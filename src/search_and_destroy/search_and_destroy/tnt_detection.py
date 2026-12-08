@@ -95,6 +95,7 @@ class TntDetectionNode(Node):
                 float(best.confidence),
                 float(max(0.0, best.xmax - best.xmin)),
                 float(max(0.0, best.ymax - best.ymin)),
+                float(max(0.0, min(1.0, best.ymax))),
             ]
         # An empty array explicitly clears the previous detection.
         self.publisher.publish(msg)

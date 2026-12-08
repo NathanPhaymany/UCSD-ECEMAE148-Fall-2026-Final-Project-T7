@@ -26,6 +26,9 @@ def generate_launch_description():
         "align_resume_tolerance_deg": "5.0",
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
+        "final_trigger_bottom_y": "0.90",
+        "final_approach_speed": "0.04",
+        "final_approach_timeout_sec": "0.6",
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
@@ -46,6 +49,7 @@ def generate_launch_description():
             *[DeclareLaunchArgument(name, default_value=value)
               for name, value in tracking_defaults.items()],
             DeclareLaunchArgument("acquire_frames", default_value="3"),
+            DeclareLaunchArgument("final_trigger_frames", default_value="3"),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -116,6 +120,9 @@ def generate_launch_description():
                         },
                         "acquire_frames": ParameterValue(
                             LaunchConfiguration("acquire_frames"), value_type=int,
+                        ),
+                        "final_trigger_frames": ParameterValue(
+                            LaunchConfiguration("final_trigger_frames"), value_type=int,
                         ),
                     }
                 ],
