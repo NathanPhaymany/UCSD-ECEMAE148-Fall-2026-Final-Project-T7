@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from collections import deque
 
 import rclpy
 from rclpy.node import Node
@@ -45,6 +46,9 @@ class TntScanStageV2(Node):
         self.declare_parameter("align_gain", 0.25)
         self.declare_parameter("max_align_step_deg", 2.0)
         self.declare_parameter("track_while_locked", True)
+        self.declare_parameter("confirmation_center_tolerance", 0.12)
+        self.declare_parameter("confirmation_area_ratio", 2.0)
+        self.declare_parameter("bbox_area_window_size", 5)
 
         self.camera_fov = float(self.get_parameter("camera_fov_deg").value)
         self.minimum_confidence = float(
@@ -69,6 +73,9 @@ class TntScanStageV2(Node):
         self.track_while_locked = bool(
             self.get_parameter("track_while_locked").value
         )
+        self.bbox_area_window_size = int(
+            self.get_parameter("bbox_area_window_size").value
+        )
         self.declare_parameter("pause_confidence", 0.7)
         self.declare_parameter("settle_sec", 0.3)
         self.declare_parameter("confirmation_timeout_sec", 1.5)
@@ -81,7 +88,16 @@ class TntScanStageV2(Node):
             acquire_frames=self.acquire_frames,
             minimum_confidence=self.minimum_confidence,
             observation_timeout=self.observation_timeout,
+            center_tolerance=float(
+                self.get_parameter("confirmation_center_tolerance").value
+            ),
+            area_ratio=float(
+                self.get_parameter("confirmation_area_ratio").value
+            ),
         )
+        self.bbox_area_samples = deque(maxlen=self.bbox_area_window_size)
+        self.bbox_area_raw = None
+        self.bbox_area_average = None
         self._validate_parameters()
         self.alignment = CameraAlignment(
             gain=self.align_gain,
@@ -178,6 +194,8 @@ class TntScanStageV2(Node):
             raise ValueError("scan_rate_deg_s and scan_step_deg must be positive")
         if self.acquire_frames < 1:
             raise ValueError("acquire_frames must be at least 1")
+        if self.bbox_area_window_size < 1:
+            raise ValueError("bbox_area_window_size must be at least 1")
         if self.align_tolerance <= 0.0:
             raise ValueError("align_tolerance_deg must be positive")
         if not 0.0 < self.align_gain <= 1.0:
@@ -194,6 +212,9 @@ class TntScanStageV2(Node):
         """Restart acquisition while preserving any outstanding camera ACK wait."""
         self.confirmation.reset(self.detection_sequence)
         self.alignment.reset()
+        self.bbox_area_samples.clear()
+        self.bbox_area_raw = None
+        self.bbox_area_average = None
         self.consecutive_detections = 0
         self.last_target_stamp = 0.0
         self.state = "waiting_for_camera"
@@ -212,6 +233,17 @@ class TntScanStageV2(Node):
             msg.data,
             self.minimum_confidence,
         )
+        if self.observation is None:
+            self.bbox_area_samples.clear()
+            self.bbox_area_raw = None
+            self.bbox_area_average = None
+        else:
+            _center_x, _confidence, width, height = self.observation
+            self.bbox_area_raw = width * height
+            self.bbox_area_samples.append(self.bbox_area_raw)
+            self.bbox_area_average = sum(self.bbox_area_samples) / len(
+                self.bbox_area_samples
+            )
         self.observation_stamp = time.monotonic()
         self.detection_sequence += 1
 
@@ -256,6 +288,7 @@ class TntScanStageV2(Node):
         event = self.confirmation.update(
             now, self.detection_sequence, self.observation_stamp,
             self.observation[1] if fresh else None, camera_ready,
+            self.observation if fresh else None,
         )
         self.consecutive_detections = self.confirmation.count
         if event == "paused":
@@ -388,6 +421,9 @@ class TntScanStageV2(Node):
             "target_bearing_deg": self.target_bearing,
             "alignment_error_deg": self.alignment_error,
             "confidence": self.target_confidence,
+            "bbox_area_raw": self.bbox_area_raw,
+            "bbox_area_average": self.bbox_area_average,
+            "bbox_area_window_size": self.bbox_area_window_size,
             "scan_direction": self.scan_direction,
             "camera_command_deg": self.camera_command,
             "detections_to_lock": min(

@@ -2,6 +2,7 @@
 
 import math
 import time
+from collections import deque
 
 import rclpy
 from rclpy.node import Node
@@ -36,6 +37,7 @@ class TntDistanceMonitor(Node):
         self.declare_parameter("reference_distance_m", 0.0)
         self.declare_parameter("observation_timeout_sec", 0.5)
         self.declare_parameter("print_period_sec", 0.25)
+        self.declare_parameter("bbox_area_window_size", 5)
 
         self.detection_source = str(
             self.get_parameter("detection_source").value
@@ -54,6 +56,9 @@ class TntDistanceMonitor(Node):
         )
         self.print_period = float(
             self.get_parameter("print_period_sec").value
+        )
+        self.bbox_area_window_size = int(
+            self.get_parameter("bbox_area_window_size").value
         )
 
         if self.detection_source not in ("udp", "direct"):
@@ -90,6 +95,8 @@ class TntDistanceMonitor(Node):
             or self.print_period <= 0.0
         ):
             raise ValueError("print_period_sec must be positive")
+        if self.bbox_area_window_size < 1:
+            raise ValueError("bbox_area_window_size must be at least 1")
 
         topic, message_type = (
             ("/tnt_detection", String)
@@ -99,6 +106,9 @@ class TntDistanceMonitor(Node):
         self._observation = None
         self._last_message_time = None
         self._reported_state = None
+        self._area_samples = deque(maxlen=self.bbox_area_window_size)
+        self._raw_bbox_area = None
+        self._average_bbox_area = None
         self.subscription = self.create_subscription(
             message_type,
             topic,
@@ -121,8 +131,25 @@ class TntDistanceMonitor(Node):
                 msg.data,
                 self.minimum_confidence,
             )
+        now = time.monotonic()
+        if (
+            observation is None
+            or self._last_message_time is None
+            or now - self._last_message_time > self.observation_timeout
+        ):
+            self._area_samples.clear()
+        if observation is None:
+            self._raw_bbox_area = None
+            self._average_bbox_area = None
+        else:
+            _center_x, _confidence, width, height = observation
+            self._raw_bbox_area = width * height
+            self._area_samples.append(self._raw_bbox_area)
+            self._average_bbox_area = sum(self._area_samples) / len(
+                self._area_samples
+            )
         self._observation = observation
-        self._last_message_time = time.monotonic()
+        self._last_message_time = now
 
     def report(self):
         now = time.monotonic()
@@ -149,7 +176,8 @@ class TntDistanceMonitor(Node):
             return
 
         center_x, confidence, width, height, *_optional = self._observation
-        bbox_area = width * height
+        raw_bbox_area = width * height
+        bbox_area = self._average_bbox_area or raw_bbox_area
         if self.reference_bbox_area > 0.0:
             distance_m = estimate_distance_m(
                 bbox_area,
@@ -162,7 +190,9 @@ class TntDistanceMonitor(Node):
 
         self._reported_state = "target"
         self.get_logger().info(
-            f"bbox_area={bbox_area:.5f} ({100.0 * bbox_area:.2f}% of frame), "
+            f"bbox_area_raw={raw_bbox_area:.5f}, "
+            f"bbox_area_average={bbox_area:.5f} "
+            f"({100.0 * bbox_area:.2f}% of frame), "
             f"estimated_distance={distance_text}, confidence={confidence:.2f}, "
             f"center_x={center_x:.3f}"
         )

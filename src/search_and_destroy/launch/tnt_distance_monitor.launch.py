@@ -14,6 +14,7 @@ def generate_launch_description():
     reference_distance_m = LaunchConfiguration("reference_distance_m")
     observation_timeout_sec = LaunchConfiguration("observation_timeout_sec")
     print_period_sec = LaunchConfiguration("print_period_sec")
+    bbox_area_window_size = LaunchConfiguration("bbox_area_window_size")
 
     return LaunchDescription(
         [
@@ -48,6 +49,11 @@ def generate_launch_description():
                 default_value="0.25",
                 description="Command-line report interval while TNT is visible",
             ),
+            DeclareLaunchArgument(
+                "bbox_area_window_size",
+                default_value="5",
+                description="Number of consecutive box areas to average",
+            ),
             Node(
                 package="search_and_destroy",
                 executable="tnt_distance_monitor",
@@ -75,6 +81,10 @@ def generate_launch_description():
                         "print_period_sec": ParameterValue(
                             print_period_sec,
                             value_type=float,
+                        ),
+                        "bbox_area_window_size": ParameterValue(
+                            bbox_area_window_size,
+                            value_type=int,
                         ),
                     }
                 ],

@@ -129,8 +129,13 @@ class TntSearchActionServer(TntScanStageV2):
                         target_bearing = bearing_from_detection(
                             self.camera_angle, center_x, self.camera_fov,
                         )
+                        bbox_area = (
+                            self.bbox_area_average
+                            if self.bbox_area_average is not None
+                            else width * height
+                        )
                         throttle, steering, success = approach_command(
-                            target_bearing, width * height,
+                            target_bearing, bbox_area,
                             float(goal.approach_speed), float(goal.stop_bbox_area),
                         )
                         phase = "approaching"

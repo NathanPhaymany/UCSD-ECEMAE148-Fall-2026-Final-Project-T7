@@ -19,6 +19,11 @@ def generate_launch_description():
     acquire_frames = LaunchConfiguration("acquire_frames")
     align_tolerance_deg = LaunchConfiguration("align_tolerance_deg")
     track_while_locked = LaunchConfiguration("track_while_locked")
+    confirmation_center_tolerance = LaunchConfiguration(
+        "confirmation_center_tolerance"
+    )
+    confirmation_area_ratio = LaunchConfiguration("confirmation_area_ratio")
+    bbox_area_window_size = LaunchConfiguration("bbox_area_window_size")
 
     return LaunchDescription(
         [
@@ -62,6 +67,21 @@ def generate_launch_description():
                 "acquire_frames",
                 default_value="3",
                 description="Consecutive TNT detections required to lock",
+            ),
+            DeclareLaunchArgument(
+                "confirmation_center_tolerance",
+                default_value="0.12",
+                description="Maximum normalized center shift during confirmation",
+            ),
+            DeclareLaunchArgument(
+                "confirmation_area_ratio",
+                default_value="2.0",
+                description="Maximum box-area ratio between confirmation frames",
+            ),
+            DeclareLaunchArgument(
+                "bbox_area_window_size",
+                default_value="5",
+                description="Number of consecutive box areas to average",
             ),
             DeclareLaunchArgument(
                 "align_tolerance_deg",
@@ -137,6 +157,18 @@ def generate_launch_description():
                         "track_while_locked": ParameterValue(
                             track_while_locked,
                             value_type=bool,
+                        ),
+                        "confirmation_center_tolerance": ParameterValue(
+                            confirmation_center_tolerance,
+                            value_type=float,
+                        ),
+                        "confirmation_area_ratio": ParameterValue(
+                            confirmation_area_ratio,
+                            value_type=float,
+                        ),
+                        "bbox_area_window_size": ParameterValue(
+                            bbox_area_window_size,
+                            value_type=int,
                         ),
                     }
                 ],

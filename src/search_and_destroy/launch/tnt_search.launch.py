@@ -26,6 +26,8 @@ def generate_launch_description():
         "align_resume_tolerance_deg": "5.0",
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
+        "confirmation_center_tolerance": "0.12",
+        "confirmation_area_ratio": "2.0",
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
@@ -46,6 +48,7 @@ def generate_launch_description():
             *[DeclareLaunchArgument(name, default_value=value)
               for name, value in tracking_defaults.items()],
             DeclareLaunchArgument("acquire_frames", default_value="3"),
+            DeclareLaunchArgument("bbox_area_window_size", default_value="5"),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -116,6 +119,10 @@ def generate_launch_description():
                         },
                         "acquire_frames": ParameterValue(
                             LaunchConfiguration("acquire_frames"), value_type=int,
+                        ),
+                        "bbox_area_window_size": ParameterValue(
+                            LaunchConfiguration("bbox_area_window_size"),
+                            value_type=int,
                         ),
                     }
                 ],

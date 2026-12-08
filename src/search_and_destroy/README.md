@@ -67,8 +67,9 @@ ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
 For direct OAK-D detections on `/tnt/detection`, use
 `detection_source:=direct` and make sure the detector is already running. The
 monitor prints normalized bounding-box area, percent of the image, confidence,
-and an estimated distance. It does not start a detector or command the camera
-or car.
+raw area, five-sample moving-average area, and an estimated distance by default.
+Set `bbox_area_window_size` to change the averaging window. It does not start a
+detector or command the camera or car.
 
 The distance estimate needs one calibration measurement because this detector
 does not provide depth or camera intrinsics. Put the same TNT target at a
@@ -84,7 +85,7 @@ ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
 ```
 
 Replace `0.08` with the measured area from your setup. The monitor estimates
-`distance = reference_distance * sqrt(reference_bbox_area / current_bbox_area)`,
+`distance = reference_distance * sqrt(reference_bbox_area / moving_average_area)`,
 which assumes the target size, orientation, camera, and image framing stay
 consistent. Without both reference values it continues to show area and labels
 distance as `uncalibrated`.
@@ -312,9 +313,11 @@ The camera pauses its sweep on the first fresh detection with confidence at
 least `pause_confidence` (default 0.7). It waits for the outstanding camera
 command's angle feedback and movement interval, then a `settle_sec` delay
 (0.3 seconds). Three distinct valid updates received after that delay, each
-at least `minimum_confidence` (0.5), confirm the target. The triggering frame
-does not count toward those three. Missing, stale, or low-confidence
-observations reset the count.
+at least `minimum_confidence` (0.5), confirm the target. Those updates must
+also stay within `confirmation_center_tolerance` (0.12 of the image width) and
+within `confirmation_area_ratio` (2x) of one another. A mismatch starts a new
+three-frame run. The triggering frame does not count. Missing, stale, or
+low-confidence observations reset the count.
 
 Confirmation has a total deadline of `confirmation_timeout_sec` (1.5 seconds
 from the initial candidate). Failure resumes scanning, with a `retry_delay_sec`
@@ -329,8 +332,10 @@ feedback and the movement interval, then `tracking_settle_sec:=0.6`, and require
 a detection received after that settling window. It does not reuse detections
 received during the move/wait for the next correction. Once within
 `align_tolerance_deg:=3.0`, it holds until the error exceeds
-`align_resume_tolerance_deg:=5.0`. All five settings are launch arguments; the
-resume tolerance must be at least the centered tolerance.
+`align_resume_tolerance_deg:=5.0`. The tracker reports raw and moving-average
+box area using the last `bbox_area_window_size:=5` detections. The action uses
+that average for its box-area stopping threshold. All settings are launch
+arguments; the resume tolerance must be at least the centered tolerance.
 
 The tracking delay is separate from `settle_sec`, which applies only to initial
 acquisition. `settling_after_correction` and `waiting_for_post_settle_detection`
@@ -339,6 +344,37 @@ age, maximum correction, and tracking settling delay. Age is since reception,
 not capture. These changes passed software tests including a simulated delayed
 detector, but still need physical validation; unknown capture/inference latency,
 camera calibration, and target switching can still cause tracking error.
+
+### Run the camera-centering stage without moving the car
+
+This standalone launch scans for TNT, confirms several consistent detections,
+then keeps the camera centered while tracking continues. It does not command
+the car. For direct detections, start `search_and_destroy.tnt_detection` in a
+separate terminal as described in [Compare UDP and direct detection](#compare-udp-and-direct-detection),
+using the same `ROS_DOMAIN_ID`, then run:
+
+```bash
+ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
+  detection_source:=direct pause_confidence:=0.7 acquire_frames:=3 \
+  confirmation_center_tolerance:=0.12 confirmation_area_ratio:=2.0 \
+  bbox_area_window_size:=5 track_while_locked:=true
+```
+
+Use `detection_source:=udp` if the Pi-side UDP detector is running instead.
+Observe `/tnt_debug/scan_v2` to see the tracker state, confirmation count,
+target center, confidence, raw area, and moving-average area.
+The initial candidate must have confidence at least `pause_confidence` (0.7).
+After camera settling, three new observations must each meet
+`minimum_confidence` (0.5), stay within 0.12 of the image width from the first
+confirmed center, and have box areas within a 2x ratio. A missed or inconsistent
+observation restarts the confirmation count, so one-frame noise cannot acquire
+the target. This is a temporal consistency check, not a statistical guarantee
+that every model detection is correct.
+
+To print a distance estimate too, run the read-only monitor in another sourced
+terminal with the same detection source and ROS domain. Supply calibration
+values measured with the same TNT and camera; see [View box area and estimated distance](#view-box-area-and-estimated-distance).
+The monitor uses its own five-detection moving average by default.
 
 Build and run in the sourced ROS container, with the Pi UDP detector running:
 
