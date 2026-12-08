@@ -55,6 +55,45 @@ degrees; tune `camera_fov_deg` if needed.
 
 ## Build and launch
 
+### Calibrate distance from box area
+
+The recovery branch includes the distance monitor from `action`. With the
+detector running, start the monitor in a separate sourced Docker terminal:
+
+```bash
+ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
+  detection_source:=direct
+```
+
+Place the TNT block at a measured distance from the camera and read
+`bbox_area` from the monitor. For example, if the area is `0.08` at `1.0` meter,
+stop only the monitor with Ctrl+C and restart it with that calibration:
+
+```bash
+ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
+  detection_source:=direct \
+  reference_distance_m:=1.0 reference_bbox_area:=0.08
+```
+
+Replace both example numbers with your measurement. The reference area is a
+fraction of the image, so 8% means `0.08`. Keep the same model, target size,
+camera setup, and target orientation for calibration and subsequent use.
+Use `detection_source:=udp` to monitor the UDP receiver instead.
+
+The monitor prints area, confidence, and an estimated distance every 0.25
+seconds, using `distance = reference_distance * sqrt(reference_area / area)`.
+Both reference parameters must be positive when calibrating. With both left
+at zero, it prints area and labels distance as uncalibrated. Missing or stale
+detections suppress distance estimates, using `observation_timeout_sec`
+(default `0.5`). The existing driving action continues using `stop_bbox_area`.
+The estimate is approximate and can vary when the block rotates or becomes
+partially hidden.
+
+After updating this package, rebuild with
+`colcon build --packages-up-to search_and_destroy` and source
+`install/setup.bash` before running the new monitor. Its existing installation
+rules include the new launch file.
+
 Build the ROS workspace and source its overlay:
 
 ```bash
