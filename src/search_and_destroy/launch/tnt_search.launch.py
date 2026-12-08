@@ -30,6 +30,7 @@ def generate_launch_description():
         'far_steering_limit': '0.25',
         'near_steering_limit': '0.6',
         'steering_scale': '1.0',
+        "scan_limit_deg": "180.0",
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")

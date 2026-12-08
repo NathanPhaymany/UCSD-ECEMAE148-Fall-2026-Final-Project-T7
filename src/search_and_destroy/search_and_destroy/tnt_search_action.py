@@ -223,9 +223,10 @@ class TntSearchActionServer(TntScanStageV2):
             return 1.0
         if self.camera_angle is None:
             return 0.0
+        limit = self.scan_limit
         if self.state == "positioning" or self.scan_direction > 0:
-            return (self.camera_angle + 180.0) / 360.0
-        return (180.0 - self.camera_angle) / 360.0
+            return max(0.0, min(1.0, (self.camera_angle + limit) / (2.0 * limit)))
+        return max(0.0, min(1.0, (limit - self.camera_angle) / (2.0 * limit)))
 
     def stop(self):
         self._stopping.set()

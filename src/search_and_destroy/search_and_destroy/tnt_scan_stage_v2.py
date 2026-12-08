@@ -38,6 +38,7 @@ class TntScanStageV2(Node):
         self.declare_parameter("target_lost_timeout_sec", 1.0)
         self.declare_parameter("scan_rate_deg_s", 25.0)
         self.declare_parameter("scan_step_deg", 2.5)
+        self.declare_parameter("scan_limit_deg", 180.0)
         self.declare_parameter("acquire_frames", 3)
         self.declare_parameter("align_tolerance_deg", 3.0)
         self.declare_parameter("align_resume_tolerance_deg", 5.0)
@@ -58,6 +59,7 @@ class TntScanStageV2(Node):
         )
         self.scan_rate = float(self.get_parameter("scan_rate_deg_s").value)
         self.scan_step = float(self.get_parameter("scan_step_deg").value)
+        self.scan_limit = float(self.get_parameter("scan_limit_deg").value)
         self.acquire_frames = int(self.get_parameter("acquire_frames").value)
         self.align_tolerance = float(
             self.get_parameter("align_tolerance_deg").value
@@ -158,6 +160,7 @@ class TntScanStageV2(Node):
             self.target_lost_timeout,
             self.scan_rate,
             self.scan_step,
+            self.scan_limit,
             self.align_tolerance,
             self.align_gain,
             self.max_align_step,
@@ -176,6 +179,8 @@ class TntScanStageV2(Node):
             )
         if self.scan_rate <= 0.0 or self.scan_step <= 0.0:
             raise ValueError("scan_rate_deg_s and scan_step_deg must be positive")
+        if not 0.0 < self.scan_limit <= 180.0:
+            raise ValueError("scan_limit_deg must be in (0, 180]")
         if self.acquire_frames < 1:
             raise ValueError("acquire_frames must be at least 1")
         if self.align_tolerance <= 0.0:
@@ -290,13 +295,13 @@ class TntScanStageV2(Node):
             return
 
         if self.state == "positioning":
-            remaining = 180.0 - self.camera_angle
-            if remaining <= 0.25:
+            remaining = self.scan_limit - self.camera_angle
+            if abs(remaining) <= 0.25:
                 self.scan_direction = -1.0
                 self._set_state("scanning", "scanning_for_tnt")
                 self.next_scan_command_at = now
                 return
-            delta = min(self.scan_step, remaining)
+            delta = math.copysign(min(self.scan_step, abs(remaining)), remaining)
             self._send_camera_delta(delta, now)
             self.status = "positioning_camera"
             return
@@ -305,14 +310,14 @@ class TntScanStageV2(Node):
         # endpoint so later sweeps cover the full field without commanding
         # beyond the servo travel.
         if self.scan_direction < 0.0:
-            remaining = self.camera_angle + 180.0
+            remaining = self.camera_angle + self.scan_limit
             if remaining <= 0.25:
                 self.scan_direction = 1.0
                 self.status = "scanning"
                 return
             delta = -min(self.scan_step, remaining)
         else:
-            remaining = 180.0 - self.camera_angle
+            remaining = self.scan_limit - self.camera_angle
             if remaining <= 0.25:
                 self.scan_direction = -1.0
                 self.status = "scanning"
