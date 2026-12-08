@@ -27,7 +27,7 @@ def generate_launch_description():
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
         "final_trigger_bottom_y": "0.90",
-        "final_approach_speed": "0.04",
+        "final_approach_speed": "0.09",
         "final_approach_timeout_sec": "0.6",
     }
     serial_port = LaunchConfiguration("serial_port")
