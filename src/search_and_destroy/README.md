@@ -135,43 +135,32 @@ ros2 launch search_and_destroy tnt_search.launch.py \
   detection_source:=udp minimum_confidence:=0.5
 ```
 
-For direct detection, stop the Pi-side detector and the previous full launch
-first. Start the detector in its own Docker terminal using the tested Python
-environment (DepthAI 3.12.2). This environment must already be installed:
-
-```bash
-source_ros2
-source /home/projects/ros2_ws/install/setup.bash
-cd /home/projects/ros2_ws/model
-tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
-/home/projects/tnt_depthai_env/bin/python \
-  -m search_and_destroy.tnt_detection --ros-args \
-  -p model_path:=tnt-direct-test.tar.xz \
-  -p target_class_id:=0 -p minimum_confidence:=0.5
-```
-
-In a second Docker terminal, start the controller:
+For direct detection, stop any separately running OAK-D detector and launch
+the core stack once. The launch starts `tnt_detection` with the extracted V5
+folder by default. It uses the tested DepthAI Python environment; change
+`depthai_python` if that environment lives elsewhere.
 
 ```bash
 source_ros2
 cd /home/projects/ros2_ws
 source install/setup.bash
+export ROS_DOMAIN_ID=7
 ros2 launch search_and_destroy tnt_search.launch.py \
-  detection_source:=direct minimum_confidence:=0.5
+  detection_source:=direct \
+  model_path:=/home/projects/ros2_ws/model/V5 \
+  depthai_python:=/home/projects/tnt_depthai_env/bin/python \
+  serial_port:=/dev/ttyACM0 minimum_confidence:=0.5
 ```
 
-Direct mode does not start the UDP receiver or a second detector. It subscribes
-to `/tnt/detection` (`Float32MultiArray`: center, confidence, width, height).
+Direct mode starts the detector and does not start the UDP receiver. The action
+subscribes to `/tnt/detection` (`Float32MultiArray`: center, confidence, width, height).
 UDP mode subscribes to `/tnt_detection` (`String` JSON). Empty detections clear
 the target in either mode; a stopped input expires using the existing timeout.
-The full launch still starts the Arduino and VESC drivers using their
-persistent by-id paths. Do not override these with numbered USB ports.
-The container must expose the host's device links and their target nodes.
+The full launch starts the Arduino and VESC drivers. If the container exposes
+the Arduino only as `/dev/ttyACM0`, pass `serial_port:=/dev/ttyACM0` as shown.
 
 After updating the source, rebuild with
-`colcon build --packages-up-to search_and_destroy` and source `install/setup.bash`
-in each terminal. Activating the detector environment alone may not change the
-Python interpreter used by `ros2 run`; use the explicit Python command above.
+`colcon build --packages-up-to search_and_destroy` and source `install/setup.bash`.
 
 Compare runs using the same model, confidence, camera settings, scene, and
 action goal. Use `ros2 topic hz /tnt/detection` for direct mode and
@@ -245,21 +234,8 @@ colcon build --packages-up-to search_and_destroy
 source install/setup.bash
 ```
 
-In **Docker terminal 1**, start the in-container detector:
-
-```bash
-cd /home/projects/ros2_ws
-source_ros2
-source install/setup.bash
-export ROS_DOMAIN_ID=7
-cd model
-tar -cJf tnt-direct-test.tar.xz config.json weights.superblob buildinfo.json &&
-/home/projects/tnt_depthai_env/bin/python \
-  -m search_and_destroy.tnt_detection --ros-args \
-  -p model_path:=tnt-direct-test.tar.xz \
-  -p target_class_id:=0 \
-  -p minimum_confidence:=0.5
-```
+The core launch starts the OAK-D detector automatically in direct mode; do not
+start a separate detector process.
 
 In **Docker terminal 2**, launch the full action stack with the 4-degree
 resume tolerance:
@@ -270,7 +246,10 @@ source_ros2
 source install/setup.bash
 export ROS_DOMAIN_ID=7
 ros2 launch search_and_destroy tnt_search.launch.py \
-  detection_source:=direct align_resume_tolerance_deg:=4.0
+  detection_source:=direct align_resume_tolerance_deg:=4.0 \
+  model_path:=/home/projects/ros2_ws/model/V5 \
+  depthai_python:=/home/projects/tnt_depthai_env/bin/python \
+  serial_port:=/dev/ttyACM0
 ```
 
 This full launch starts the camera servo, movement adapter, action server,
@@ -349,13 +328,15 @@ camera calibration, and target switching can still cause tracking error.
 
 This standalone launch scans for TNT, confirms several consistent detections,
 then keeps the camera centered while tracking continues. It does not command
-the car. For direct detections, start `search_and_destroy.tnt_detection` in a
-separate terminal as described in [Compare UDP and direct detection](#compare-udp-and-direct-detection),
-using the same `ROS_DOMAIN_ID`, then run:
+the car. In direct mode, this launch also starts the detector using the
+extracted V5 model folder by default:
 
 ```bash
 ros2 launch search_and_destroy tnt_scan_stage_v2.launch.py \
   detection_source:=direct pause_confidence:=0.7 acquire_frames:=3 \
+  model_path:=/home/projects/ros2_ws/model/V5 \
+  depthai_python:=/home/projects/tnt_depthai_env/bin/python \
+  camera_serial_port:=/dev/ttyACM0 \
   confirmation_center_tolerance:=0.12 confirmation_area_ratio:=2.0 \
   bbox_area_window_size:=5 track_while_locked:=true
 ```

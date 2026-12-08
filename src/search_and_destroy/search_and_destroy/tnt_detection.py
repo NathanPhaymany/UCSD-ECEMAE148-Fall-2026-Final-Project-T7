@@ -1,10 +1,58 @@
 """Run the OAK-D YOLO model and publish normalized TNT boxes."""
 
+import json
 from pathlib import Path
+import tarfile
+import tempfile
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray
+
+
+def load_model_archive(dai, model_path):
+    """Load an NN Archive file or package an extracted model directory."""
+    if model_path.is_file():
+        return dai.NNArchive(str(model_path)), None
+    if not model_path.is_dir():
+        raise FileNotFoundError(f"YOLO model path does not exist: {model_path}")
+
+    config_path = model_path / "config.json"
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"Extracted model directory is missing {config_path.name}: {model_path}"
+        )
+
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        relative_model_path = Path(config["model"]["metadata"]["path"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise ValueError(f"Invalid model config {config_path}: {error}") from error
+
+    if relative_model_path.is_absolute() or ".." in relative_model_path.parts:
+        raise ValueError(
+            f"Invalid model path in {config_path}: {relative_model_path}"
+        )
+    executable_path = model_path / relative_model_path
+    if not executable_path.is_file():
+        raise FileNotFoundError(
+            f"Model executable named in config.json was not found: {executable_path}"
+        )
+
+    temporary_archive = tempfile.TemporaryDirectory(prefix="tnt-model-")
+    archive_path = Path(temporary_archive.name) / "model.tar.xz"
+    with tarfile.open(archive_path, mode="w:xz") as archive:
+        archive.add(config_path, arcname="config.json")
+        archive.add(executable_path, arcname=relative_model_path.as_posix())
+        buildinfo_path = model_path / "buildinfo.json"
+        if buildinfo_path.is_file():
+            archive.add(buildinfo_path, arcname="buildinfo.json")
+
+    try:
+        return dai.NNArchive(str(archive_path)), temporary_archive
+    except Exception:
+        temporary_archive.cleanup()
+        raise
 
 
 class TntDetectionNode(Node):
@@ -19,12 +67,6 @@ class TntDetectionNode(Node):
         self.declare_parameter("poll_period_sec", 0.02)
 
         model_path = Path(str(self.get_parameter("model_path").value)).expanduser()
-        if not model_path.is_file():
-            raise FileNotFoundError(
-                f"YOLO model archive does not exist: {model_path}. "
-                "Set the model_path parameter to the DepthAI .tar.xz archive."
-            )
-
         try:
             import depthai as dai
         except ImportError as error:
@@ -43,7 +85,10 @@ class TntDetectionNode(Node):
         topic = str(self.get_parameter("detection_topic").value)
         self.publisher = self.create_publisher(Float32MultiArray, topic, 10)
 
-        archive = dai.NNArchive(str(model_path))
+        archive, self._temporary_model_archive = load_model_archive(
+            dai,
+            model_path,
+        )
         self.pipeline = dai.Pipeline()
         camera = self.pipeline.create(dai.node.Camera).build(
             dai.CameraBoardSocket.CAM_A
@@ -102,6 +147,8 @@ class TntDetectionNode(Node):
     def destroy_node(self):
         if hasattr(self, "pipeline"):
             self.pipeline.stop()
+        if self._temporary_model_archive is not None:
+            self._temporary_model_archive.cleanup()
         super().destroy_node()
 
 

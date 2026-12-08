@@ -24,6 +24,9 @@ def generate_launch_description():
     )
     confirmation_area_ratio = LaunchConfiguration("confirmation_area_ratio")
     bbox_area_window_size = LaunchConfiguration("bbox_area_window_size")
+    model_path = LaunchConfiguration("model_path")
+    depthai_python = LaunchConfiguration("depthai_python")
+    target_class_id = LaunchConfiguration("target_class_id")
 
     return LaunchDescription(
         [
@@ -31,7 +34,22 @@ def generate_launch_description():
                 "detection_source",
                 default_value="udp",
                 choices=["udp", "direct"],
-                description="Input source; start the selected detector separately",
+                description="Use Pi-side UDP detections or start the OAK-D detector",
+            ),
+            DeclareLaunchArgument(
+                "model_path",
+                default_value="/home/projects/ros2_ws/model/V5",
+                description="Extracted DepthAI model folder used for direct detection",
+            ),
+            DeclareLaunchArgument(
+                "depthai_python",
+                default_value="/home/projects/tnt_depthai_env/bin/python",
+                description="Python interpreter with DepthAI installed",
+            ),
+            DeclareLaunchArgument(
+                "target_class_id",
+                default_value="0",
+                description="Model class index for TNT detections",
             ),
             DeclareLaunchArgument(
                 "camera_serial_port",
@@ -113,6 +131,27 @@ def generate_launch_description():
                 name="udp_detection_receiver",
                 output="screen",
                 parameters=[{"udp_port": udp_port}],
+            ),
+            Node(
+                package="search_and_destroy",
+                executable="tnt_detector",
+                prefix=depthai_python,
+                condition=LaunchConfigurationEquals("detection_source", "direct"),
+                name="tnt_detection",
+                output="screen",
+                parameters=[
+                    {
+                        "model_path": model_path,
+                        "target_class_id": ParameterValue(
+                            target_class_id,
+                            value_type=int,
+                        ),
+                        "minimum_confidence": ParameterValue(
+                            minimum_confidence,
+                            value_type=float,
+                        ),
+                    }
+                ],
             ),
             Node(
                 package="search_and_destroy",
