@@ -30,6 +30,7 @@ setup(
             'movement = search_and_destroy.movement:main',
             'servo_turn = search_and_destroy.servo_turn_node:main',
             'tnt_detector = search_and_destroy.tnt_detection:main',
+            'tnt_distance_monitor = search_and_destroy.tnt_distance_monitor:main',
             'udp_detection_receiver = search_and_destroy.udp_detection_receiver:main',
             'tnt_search_action = search_and_destroy.tnt_search_action:main',
         ],

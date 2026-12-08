@@ -53,6 +53,42 @@ box area as a stopping proxy: it stops when
 target size and camera setup. The default horizontal field of view is 70
 degrees; tune `camera_fov_deg` if needed.
 
+## View box area and estimated distance
+
+Run the read-only monitor in another sourced terminal while a detector is
+publishing. Use the same `ROS_DOMAIN_ID` as the detector and controller. For
+Pi-side UDP detections:
+
+```bash
+ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
+  detection_source:=udp
+```
+
+For direct OAK-D detections on `/tnt/detection`, use
+`detection_source:=direct` and make sure the detector is already running. The
+monitor prints normalized bounding-box area, percent of the image, confidence,
+and an estimated distance. It does not start a detector or command the camera
+or car.
+
+The distance estimate needs one calibration measurement because this detector
+does not provide depth or camera intrinsics. Put the same TNT target at a
+measured distance, run the monitor without calibration parameters to read its
+area, then restart the monitor with both reference values. For example, if the
+measured distance is 1 meter and the observed area is 0.08:
+
+```bash
+ros2 launch search_and_destroy tnt_distance_monitor.launch.py \
+  detection_source:=direct \
+  reference_distance_m:=1.0 \
+  reference_bbox_area:=0.08
+```
+
+Replace `0.08` with the measured area from your setup. The monitor estimates
+`distance = reference_distance * sqrt(reference_bbox_area / current_bbox_area)`,
+which assumes the target size, orientation, camera, and image framing stay
+consistent. Without both reference values it continues to show area and labels
+distance as `uncalibrated`.
+
 ## Build and launch
 
 Build the ROS workspace and source its overlay:
