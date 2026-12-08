@@ -259,9 +259,42 @@ class TestTrackedAction(unittest.TestCase):
         self.assertEqual(self.goal.terminal, "aborted")
 
     def test_invalid_and_concurrent_goals_rejected(self):
-        self.assertFalse(self.node.goal_callback(Goal(approach_speed=0.5).request))
+        self.assertFalse(self.node.goal_callback(Goal(approach_speed=0.5001).request))
         self.assertTrue(self.node.goal_callback(self.goal.request))
         self.assertFalse(self.node.goal_callback(self.goal.request))
+
+    def test_accepts_requested_speed_and_cap(self):
+        for speed in (0.2, 0.5):
+            with self.subTest(speed=speed):
+                node = ACTION.TntSearchActionServer()
+                self.assertTrue(node.goal_callback(Goal(approach_speed=speed).request))
+
+    def test_action_publisher_clamps_both_directions_at_new_cap(self):
+        self.node.publish_drive(1.0, 2.0)
+        self.assertEqual(self.drives[-1][1:3], (0.5, 1.0))
+        self.node.publish_drive(-1.0, -2.0)
+        self.assertEqual(self.drives[-1][1:3], (-0.5, -1.0))
+
+    def test_movement_adapter_passes_new_cap_and_clamps_excess(self):
+        modules = {}
+        for name, attributes in (
+            ("rclpy", {}), ("rclpy.node", {"Node": FakeNode}),
+            ("geometry_msgs.msg", {"Twist": Twist}),
+        ):
+            modules[name] = ModuleType(name)
+            modules[name].__dict__.update(attributes)
+        path = Path(__file__).resolve().parents[1] / "search_and_destroy" / "movement.py"
+        spec = importlib.util.spec_from_file_location("movement_cap_test", path)
+        movement = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(movement)
+        node = movement.Movement()
+        for requested, expected in ((0.2, 0.2), (0.5, 0.5), (0.8, 0.5), (-0.8, -0.5)):
+            with self.subTest(requested=requested):
+                command = Twist()
+                command.linear.x = requested
+                node.movement_callback(command)
+                self.assertEqual(node.publisher.messages[-1].linear.x, expected)
 
 
 if __name__ == "__main__":

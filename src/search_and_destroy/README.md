@@ -260,8 +260,9 @@ Feedback includes `confirming`, `aligning`, `waiting_for_detection`, and
 camera tracker details and reports `publishes_car_commands: true` for the
 integrated server. Do not confuse image centering with pointing the car toward
 TNT: the car-relative bearing also includes camera yaw.
-The action branch accepts `approach_speed` up to 0.1; use at most 0.09 with
-this version. A locally modified action server may have a different limit.
+This recovery branch accepts `approach_speed` in `(0, 0.5]`. The action publisher
+and movement adapter default both cap absolute throttle at `0.5`. These values
+are normalized motor commands, not measured speeds in meters per second.
 
 ## V2 camera-only scan with early pause
 
