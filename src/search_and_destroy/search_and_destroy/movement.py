@@ -6,6 +6,7 @@ import time
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
+from std_msgs.msg import Bool
 
 
 class Movement(Node):
@@ -18,6 +19,8 @@ class Movement(Node):
         self.declare_parameter("max_throttle", 0.1)
         self.declare_parameter("max_steering", 1.0)
         self.declare_parameter("command_timeout_sec", 0.5)
+        self.declare_parameter("emergency_stop_topic", "/emergency_stop")
+        self.emergency_stop = False
 
         self.max_throttle = float(self.get_parameter("max_throttle").value)
         self.max_steering = float(self.get_parameter("max_steering").value)
@@ -43,6 +46,10 @@ class Movement(Node):
             10,
         )
         self.last_command = 0.0
+        self.estop_subscription = self.create_subscription(
+            Bool, str(self.get_parameter("emergency_stop_topic").value),
+            self.emergency_stop_callback, 10,
+        )
         self.create_timer(0.1, self.watchdog)
         self.get_logger().info(
             f"Movement adapter forwards to "
@@ -50,6 +57,9 @@ class Movement(Node):
         )
 
     def movement_callback(self, msg):
+        if self.emergency_stop:
+            self.stop()
+            return
         throttle = float(msg.linear.x)
         steering = float(msg.angular.z)
         if not all(math.isfinite(value) for value in (throttle, steering)):
@@ -62,6 +72,13 @@ class Movement(Node):
             max(-self.max_throttle, min(self.max_throttle, throttle)),
             max(-self.max_steering, min(self.max_steering, steering)),
         )
+
+    def emergency_stop_callback(self, msg):
+        """Inhibit motion while asserted; require a new request after release."""
+        self.emergency_stop = bool(msg.data)
+        self.last_command = 0.0
+        if self.emergency_stop:
+            self.stop()
 
     def watchdog(self):
         if time.monotonic() - self.last_command > self.command_timeout:

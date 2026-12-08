@@ -26,9 +26,10 @@ def generate_launch_description():
         "align_resume_tolerance_deg": "5.0",
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
-        "final_trigger_bottom_y": "0.90",
-        "final_approach_speed": "0.09",
+        "final_approach_speed": "0.02",
         "final_approach_timeout_sec": "0.6",
+        "final_trigger_bottom_y": "0.90",
+        "final_approach_alignment_deg": "5.0",
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
@@ -50,6 +51,13 @@ def generate_launch_description():
               for name, value in tracking_defaults.items()],
             DeclareLaunchArgument("acquire_frames", default_value="3"),
             DeclareLaunchArgument("final_trigger_frames", default_value="3"),
+            DeclareLaunchArgument("final_approach_confirm_frames",
+                                  default_value=LaunchConfiguration("final_trigger_frames")),
+            DeclareLaunchArgument("final_approach_duration_sec",
+                                  default_value=LaunchConfiguration("final_approach_timeout_sec")),
+            DeclareLaunchArgument("contact_topic", default_value="",
+                                  description="Optional std_msgs/Bool contact sensor"),
+            DeclareLaunchArgument("emergency_stop_topic", default_value="/emergency_stop"),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -102,7 +110,8 @@ def generate_launch_description():
                 executable="movement",
                 name="movement",
                 output="screen",
-                parameters=[{"cmd_vel_topic": "/cmd_vel"}],
+                parameters=[{"cmd_vel_topic": "/cmd_vel",
+                             "emergency_stop_topic": LaunchConfiguration("emergency_stop_topic")}],
             ),
             Node(
                 package="search_and_destroy",
@@ -114,15 +123,21 @@ def generate_launch_description():
                         "camera_fov_deg": camera_fov_deg,
                         "minimum_confidence": minimum_confidence,
                         "detection_source": detection_source,
+                        "contact_topic": ParameterValue(
+                            LaunchConfiguration("contact_topic"), value_type=str),
+                        "emergency_stop_topic": LaunchConfiguration("emergency_stop_topic"),
+                        "final_approach_confirm_frames": ParameterValue(
+                            LaunchConfiguration("final_approach_confirm_frames"), value_type=int),
+                        "final_trigger_frames": ParameterValue(
+                            LaunchConfiguration("final_trigger_frames"), value_type=int),
+                        "final_approach_duration_sec": ParameterValue(
+                            LaunchConfiguration("final_approach_duration_sec"), value_type=float),
                         **{
                             name: ParameterValue(LaunchConfiguration(name), value_type=float)
                             for name in tracking_defaults
                         },
                         "acquire_frames": ParameterValue(
                             LaunchConfiguration("acquire_frames"), value_type=int,
-                        ),
-                        "final_trigger_frames": ParameterValue(
-                            LaunchConfiguration("final_trigger_frames"), value_type=int,
                         ),
                     }
                 ],

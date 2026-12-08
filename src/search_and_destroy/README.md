@@ -6,6 +6,177 @@ detector can run on the Pi outside Docker and send detections over UDP, or run
 inside Docker and publish directly to ROS. Select the controller input with
 `detection_source:=udp` (default) or `detection_source:=direct`.
 
+## Live bounding-box area monitor
+
+With the detector already running, use this separate node to tune
+`stop_bbox_area`. It subscribes to detections and never commands the vehicle or
+camera. Inside the sourced Docker workspace:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+colcon build --packages-select search_and_destroy
+source install/setup.bash
+export ROS_DOMAIN_ID=7
+ros2 run search_and_destroy bbox_area_monitor
+```
+
+Direct detections are the default. For UDP receiver output, run
+`ros2 run search_and_destroy bbox_area_monitor --ros-args -p detection_source:=udp`.
+The existing detector/UDP receiver must already be running; this node opens no
+camera or UDP socket. Override `detection_topic` if using a remapped input.
+
+The node publishes `std_msgs/msg/Float32` on `/tnt/bbox_area` for each detection
+and prints normalized width, height, area, and percentage once a second.
+For example, width `0.4` and height `0.3` gives area `0.12` (12% of the image),
+which is directly comparable to the action's `stop_bbox_area`. Missing/invalid
+detections publish zero; a silent stream is cleared after
+`observation_timeout_sec` (default 0.5 seconds). In another sourced terminal:
+
+```bash
+ros2 topic echo /tnt/bbox_area
+```
+
+## FINAL_APPROACH for a high-mounted camera
+
+`stop_bbox_area` keeps its name and action field type for existing clients, but
+its behavior changes: normalized bounding-box **width * height** now triggers
+FINAL_APPROACH rather than immediately reporting success. There are no added
+action fields. Existing launch commands work with the defaults below.
+
+This extends `codex/tnt-final-creep` (commit `5b7e095`), retaining its five-field
+direct detections (`center_x, confidence, width, height, bottom_y`), support for
+legacy four-field messages, UDP bottom-edge data, and debug fields. The original
+creep default was 0.09 throttle for 0.6 seconds, with steering retained. This
+version uses 0.02 by default, caps it by the goal throttle, and holds zero
+steering after entry. It sends a constant throttle request; it does not ramp
+acceleration or command full throttle.
+
+The existing `final_trigger_bottom_y` (0.90) now slows visual approach when the
+box nears the bottom of the image. Bottom position alone no longer starts
+blind motion: reliable area and vehicle alignment are required. The existing
+`final_approach_timeout_sec` (0.6) and `final_trigger_frames` (3) remain usable.
+The newer `final_approach_duration_sec` and `final_approach_confirm_frames`
+override those settings when explicitly supplied.
+
+Entry requires the existing settled, acknowledged camera lock, fresh detections,
+and three distinct qualifying updates at/above `stop_bbox_area`. Each must have
+confidence at least `max(minimum_confidence, pause_confidence)` and a car-relative
+bearing within 5 degrees of the forward or reverse axis. Centering the image
+alone is insufficient because camera yaw also contributes to vehicle bearing.
+Missing/stale detections or an unqualified control update reset the count;
+reusing one detection on several control ticks does not increase it. At close
+range the visual approach slows while turning, then holds translation while
+confirming the entry conditions.
+
+Once entered, FINAL_APPROACH is latched for that goal. The server stops running
+the scan/alignment controller and holds zero steering, retaining the forward or
+reverse direction selected at entry. Losing the box, including complete loss of
+the detection stream, cannot restart scanning or abort this short motion. The
+server continues publishing commands so the movement watchdog remains effective
+if the server itself stops sending. The requested throttle is the smaller of
+`final_approach_speed` and the goal's `approach_speed`; these are normalized
+VESC throttle commands, not calibrated metres per second.
+
+| Launch argument / server parameter | Default | Meaning |
+| --- | --- | --- |
+| `final_approach_speed` | `0.02` | Positive throttle magnitude, maximum `0.1` |
+| `final_approach_timeout_sec` | `0.6` | Maximum latched motion time, in `(0, 5]` seconds |
+| `final_approach_duration_sec` | follows timeout | Optional duration override, in `(0, 5]` seconds |
+| `final_approach_alignment_deg` | `5.0` | Vehicle axis tolerance, in `(0, 15]` degrees |
+| `final_approach_confirm_frames` | `3` | Distinct qualifying control observations, minimum `2` |
+| `contact_topic` | empty | Optional `std_msgs/msg/Bool` sensor topic; `true` means contact |
+| `emergency_stop_topic` | `/emergency_stop` | `std_msgs/msg/Bool`; `true` stops motion and aborts the goal |
+
+A contact assertion during FINAL_APPROACH stops immediately in the callback;
+even a short pulse is retained until completion. An already asserted contact
+also stops entry immediately. Without contact, the final duration bounds motion.
+Both endings return success for completion of the requested approach, but the
+result message explicitly distinguishes confirmed contact from elapsed duration.
+Elapsed duration does **not** prove contact. Cancellation, shutdown, exceptions,
+and the overall goal deadline still stop/abort the approach; the overall timeout
+can end it sooner than the final duration. An emergency-stop pulse aborts the
+active goal even if released before the next control tick. New goals are rejected
+while emergency stop is asserted. The movement adapter independently inhibits
+requests while that same topic is asserted. This software topic supplements
+the vehicle's physical emergency stop.
+
+Feedback uses `phase: final_approach`; `/tnt_debug/scan_v2` reports
+`state: FINAL_APPROACH`. Entry logs the triggering area, vehicle bearing, throttle,
+and duration; the result log gives the stopping reason. A new accepted goal
+clears the final latch, confirmation count, timer, and per-goal stop history and
+requires new detection confirmation. Sensor assertions themselves are preserved.
+
+### Raspberry Pi Docker build and software tests
+
+These changes are on `codex/final-approach-from-creep`, based on
+`origin/codex/tnt-final-creep` (which extends `action`). Fetch the feature branch
+before building. Preserve any local source edits before switching branches;
+do not discard or automatically reapply them over this implementation.
+From the Pi host, enter the existing container:
+
+```bash
+docker start robocar_team7
+docker exec -it robocar_team7 bash
+```
+
+Inside Docker, first obtain the feature branch (with a clean tracked working tree):
+
+```bash
+cd /home/projects/ros2_ws
+git status --short
+git fetch origin
+git switch --track origin/codex/final-approach-from-creep
+```
+
+If the local feature branch already exists, use
+`git switch codex/final-approach-from-creep` instead. Then build and test:
+
+```bash
+cd /home/projects/ros2_ws
+source_ros2
+export ROS_DOMAIN_ID=7
+colcon build --packages-up-to search_and_destroy
+source install/setup.bash
+colcon test --packages-select search_and_destroy_interfaces search_and_destroy \
+  --event-handlers console_direct+
+colcon test-result --verbose
+```
+
+The deterministic tests run the real server/tracker and movement logic with fake
+ROS transport and a simulated clock. They do not command hardware. Run them
+directly (also works without ROS):
+
+```bash
+PYTHONPATH=src/search_and_destroy:src/search_and_destroy/test \
+  python3 -m unittest test_camera_alignment test_detection_utils \
+  test_scan_confirmation test_tracked_action
+```
+
+Start the detector using the existing direct/UDP instructions, then run the full
+stack with the new tuning arguments, for example:
+
+```bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=direct align_resume_tolerance_deg:=4.0 \
+  final_approach_speed:=0.02 final_approach_timeout_sec:=0.6 \
+  final_approach_alignment_deg:=5.0 final_approach_confirm_frames:=3
+```
+
+If a contact sensor publisher exists, add `contact_topic:=/bumper/contact` (or
+its actual topic). Keep the existing action goal format, for example:
+
+```bash
+ros2 action send_goal /search_tnt \
+  search_and_destroy_interfaces/action/SearchTnt \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.02, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
+  --feedback
+```
+
+Tune the area trigger to engage **before** the target falls below the image.
+Validate throttle and duration at low speed on the actual vehicle; no distance
+or successful physical contact can be inferred from this software test suite.
+
 ## Workflow (default UDP mode)
 
 1. The Pi-side YOLO program detects TNT and sends version 1 JSON datagrams to
@@ -29,7 +200,8 @@ inside Docker and publish directly to ROS. Select the controller input with
    forward while steering toward the bearing. Driving starts only after camera
    alignment. The car pauses during camera corrections and their settling waits,
    or whenever detections are missing/stale, and resumes after fresh alignment.
-   Sustained target loss resumes searching with the car stopped.
+   Sustained target loss resumes searching with the car stopped, unless the
+   bounded FINAL_APPROACH state has already been latched (see below).
 6. `movement` clamps throttle and steering and publishes
    `geometry_msgs/Twist` on `/cmd_vel`. The included UCSD `vesc_twist_node`
    translates `linear.x` to VESC motor RPM and `angular.z` to the car steering
@@ -160,7 +332,8 @@ required by the driving action. The goal supplies the scan rate and throttle.
 The car remains stopped through positioning, scanning, confirmation, and
 initial centering. While approaching it stops before every camera correction,
 waits for the acknowledged movement interval and tracking settling delay, and
-requires a newly received centered observation before driving again. Empty or
+requires a newly received centered observation before driving again. Before
+FINAL_APPROACH, empty or
 stale detections stop movement on the next control cycle (default 0.05 seconds;
 stopped streams become stale after 0.5 seconds). A one-second target loss
 resumes search. Cancellation, timeout, shutdown, and exceptions send a stop.
@@ -168,7 +341,7 @@ Each new goal requires new confirmation; the camera is not swept after a goal
 finishes. The movement adapter's existing watchdog remains active.
 
 The forward/reverse steering calculation is unchanged, including its switch
-at a bearing of +/-90 degrees. Box area remains a stopping proxy, not measured
+at a bearing of +/-90 degrees. Box area is a final-approach trigger, not measured
 distance. The camera-only lock was observed on hardware; the integrated driving
 sequence has software coverage and still needs a low-speed hardware test.
 
@@ -194,14 +367,14 @@ In the other two Pi-host terminals, enter the already-running container:
 docker exec -it robocar_team7 bash
 ```
 
-In a Docker terminal, check out and build the `codex/tnt-final-creep` branch:
+In a Docker terminal, check out and build the `action` branch:
 
 ```bash
 cd /home/projects/ros2_ws
 git status --short
 git fetch origin
-git switch codex/tnt-final-creep
-git pull --ff-only origin codex/tnt-final-creep
+git switch action
+git pull --ff-only origin action
 source_ros2
 export ROS_DOMAIN_ID=7
 colcon build --packages-up-to search_and_destroy
@@ -262,27 +435,6 @@ integrated server. Do not confuse image centering with pointing the car toward
 TNT: the car-relative bearing also includes camera yaw.
 The action branch accepts `approach_speed` up to 0.1; use at most 0.09 with
 this version. A locally modified action server may have a different limit.
-
-### Bounded final creep experiment
-
-This branch adds a final low-speed creep triggered when either the TNT box's
-bottom edge reaches `final_trigger_bottom_y` for `final_trigger_frames`
-distinct detections, or its area reaches the action goal's `stop_bbox_area`.
-Defaults are `0.90`, `3`, `0.09` speed, and a `0.6` second cap. During this
-short phase camera tracking pauses; fresh detections can still update steering,
-and the last bearing is retained briefly if TNT drops below the frame. The
-action stops automatically at the cap and reports that physical contact was
-not independently confirmed. Use this only with a clear test area and an
-operator ready to cancel the action.
-
-Override the creep settings on the full launch command, for example:
-
-```bash
-ros2 launch search_and_destroy tnt_search.launch.py \
-  detection_source:=direct align_resume_tolerance_deg:=4.0 \
-  final_trigger_bottom_y:=0.90 final_trigger_frames:=3 \
-  final_approach_speed:=0.09 final_approach_timeout_sec:=0.6
-```
 
 ## V2 camera-only scan with early pause
 
@@ -462,9 +614,10 @@ ros2 action send_goal /search_tnt \
 ```
 
 The goal sets scan rate in degrees per second, maximum absolute throttle,
-normalized box-area stop threshold, and total timeout. Feedback reports the
+normalized box-area final-approach trigger, and total timeout. Feedback reports the
 current phase (`waiting_for_camera`, `positioning_camera`, `scanning`,
-`confirming`, `aligning`, `waiting_for_detection`, or `approaching`), scan
+`confirming`, `aligning`, `waiting_for_detection`, `approaching`, or
+`final_approach`), scan
 progress, bearing, and confidence. The action accepts cancellation and sends a
 stop command when it finishes.
 

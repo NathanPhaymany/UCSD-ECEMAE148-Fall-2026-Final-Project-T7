@@ -2,7 +2,9 @@
 float32 scan_rate_deg_s
 # Maximum absolute throttle sent to the car; constrained to (0, 0.1].
 float32 approach_speed
-# Stop when normalized YOLO box width * height reaches this value.
+# Trigger latched FINAL_APPROACH when normalized YOLO box width * height
+# reaches this value with reliable detections and vehicle alignment.
+# Stops on optional contact or bounded final_approach_duration_sec, not area alone.
 float32 stop_bbox_area
 # Overall action timeout, including search and approach.
 float32 timeout_sec

@@ -26,6 +26,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'bbox_area_monitor = search_and_destroy.bbox_area_monitor:main',
             'tnt_scan_stage_v2 = search_and_destroy.tnt_scan_stage_v2:main',
             'movement = search_and_destroy.movement:main',
             'servo_turn = search_and_destroy.servo_turn_node:main',

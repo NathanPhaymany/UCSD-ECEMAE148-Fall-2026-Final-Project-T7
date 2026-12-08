@@ -64,7 +64,7 @@ def load_action():
     module("rclpy.callback_groups", ReentrantCallbackGroup=lambda: None)
     module("rclpy.executors", MultiThreadedExecutor=lambda **kwargs: None)
     module("std_msgs.msg", Float32=SimpleNamespace, Float32MultiArray=SimpleNamespace,
-           String=SimpleNamespace)
+           String=SimpleNamespace, Bool=SimpleNamespace)
     module("geometry_msgs.msg", Twist=Twist)
     module("search_and_destroy_interfaces.action", SearchTnt=SimpleNamespace(
         Result=SimpleNamespace, Feedback=SimpleNamespace))
@@ -80,6 +80,62 @@ def load_action():
 
 
 ACTION = load_action()
+
+
+def load_movement():
+    modules = {}
+    for name, attrs in (
+        ("rclpy", {}), ("rclpy.node", {"Node": FakeNode}),
+        ("std_msgs.msg", {"Bool": SimpleNamespace}),
+        ("geometry_msgs.msg", {"Twist": Twist}),
+    ):
+        modules[name] = ModuleType(name)
+        modules[name].__dict__.update(attrs)
+    path = Path(__file__).resolve().parents[1] / "search_and_destroy" / "movement.py"
+    spec = importlib.util.spec_from_file_location("movement_under_test", path)
+    loaded = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(loaded)
+    return loaded
+
+
+MOVEMENT = load_movement()
+
+
+class TestMovementSafety(unittest.TestCase):
+    def setUp(self):
+        FakeNode.overrides = {}
+        self.node = MOVEMENT.Movement()
+        self.clock = patch.object(MOVEMENT.time, "monotonic", return_value=10.0)
+        self.mock_clock = self.clock.start()
+        self.addCleanup(self.clock.stop)
+
+    def command(self, speed=0.02, steering=0.0):
+        msg = Twist()
+        msg.linear.x = speed
+        msg.angular.z = steering
+        self.node.movement_callback(msg)
+        return self.node.publisher.messages[-1]
+
+    def test_final_command_passes_through_and_watchdog_stops(self):
+        self.assertEqual(self.command().linear.x, 0.02)
+        self.mock_clock.return_value = 10.6
+        self.node.watchdog()
+        self.assertEqual(self.node.publisher.messages[-1].linear.x, 0.0)
+
+    def test_emergency_stop_inhibits_commands_until_release(self):
+        self.command()
+        self.node.emergency_stop_callback(SimpleNamespace(data=True))
+        self.assertEqual(self.node.publisher.messages[-1].linear.x, 0.0)
+        self.assertEqual(self.command().linear.x, 0.0)
+        self.node.emergency_stop_callback(SimpleNamespace(data=False))
+        self.assertEqual(self.node.publisher.messages[-1].linear.x, 0.0)
+        self.assertEqual(self.command().linear.x, 0.02)
+
+    def test_clamps_and_nonfinite_requests_still_stop(self):
+        self.assertEqual(self.command(1.0, 2.0).linear.x, 0.1)
+        self.assertEqual(self.node.publisher.messages[-1].angular.z, 1.0)
+        self.assertEqual(self.command(float("nan")).linear.x, 0.0)
 
 
 class Goal:
@@ -139,7 +195,7 @@ class TestTrackedAction(unittest.TestCase):
             if self.node.detection_source == "udp":
                 target = None
                 if data:
-                    center, confidence, width, height = data
+                    center, confidence, width, height = data[:4]
                     target = {"center_x": center, "confidence": confidence,
                               "bbox": {"xmin": center - width / 2,
                                        "xmax": center + width / 2,
@@ -196,7 +252,8 @@ class TestTrackedAction(unittest.TestCase):
         self.assertTrue(self.execute().success)
         self.assertEqual(self.goal.terminal, "succeeded")
         self.assertTrue(any(throttle > 0 for _, throttle, _, _ in self.drives))
-        self.assertTrue(all(status == "aligned" for _, throttle, _, status in self.drives if throttle))
+        self.assertTrue(all(status in ("aligned", "final_approach")
+                            for _, throttle, _, status in self.drives if throttle))
         phases = {feedback.phase for feedback in self.goal.feedback}
         self.assertIn("confirming", phases)
         self.assertIn("approaching", phases)
@@ -222,6 +279,187 @@ class TestTrackedAction(unittest.TestCase):
         self.execute()
         self.assertTrue(all(speed == 0 for t, speed, _, _ in self.drives if t > 1.6))
         self.assertEqual(self.node.state, "scanning")
+
+    def close_target(self, now):
+        return [0.5, 0.98, 0.5 if now > 1.5 else 0.2, 0.3]
+
+    def test_final_approach_survives_empty_or_stopped_detections(self):
+        for lost in ([], None):
+            with self.subTest(lost=lost):
+                self.setUp()
+                entered = []
+                def observe():
+                    if self.node.state == "FINAL_APPROACH" and not entered:
+                        entered.append((self.now, len(self.node.camera_publisher.messages)))
+                self.after_tick = observe
+                self.input = lambda now: (lost if self.node.state == "FINAL_APPROACH"
+                                          else self.close_target(now))
+                result = self.execute()
+                self.assertTrue(result.success)
+                self.assertIn("contact was not confirmed", result.message)
+                self.assertEqual(self.node.state, "FINAL_APPROACH")
+                self.assertTrue(entered)
+                start, camera_count = entered[0]
+                commands = [(t, v, s) for t, v, s, _ in self.drives if t >= start]
+                self.assertTrue(any(v > 0 for _, v, _ in commands))
+                self.assertTrue(all(s == 0 and 0 <= v <= 0.02 for _, v, s in commands))
+                self.assertGreaterEqual(self.now - self.node._final_started,
+                                        self.node.final_duration)
+                self.assertLessEqual(self.now - self.node._final_started,
+                                     self.node.final_duration + 0.051)
+                self.assertEqual(len(self.node.camera_publisher.messages), camera_count)
+                self.assertIn("final_approach", {f.phase for f in self.goal.feedback})
+
+    def test_single_close_frame_does_not_latch_or_complete(self):
+        self.input = lambda now: ([0.5, 0.98, 0.5, 0.3] if 1.5 < now < 1.56
+                                  else [0.5, 0.98, 0.2, 0.3])
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+
+    def test_close_detections_lost_before_latch_stop_and_resume_search(self):
+        self.input = lambda now: ([0.5, 0.98, 0.2, 0.3] if now <= 1.5 else
+                                  [0.5, 0.98, 0.5, 0.3] if now < 1.59 else [])
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+        self.assertTrue(all(v == 0 for t, v, _, _ in self.drives if t > 1.7))
+        self.assertEqual(self.node.state, "scanning")
+
+    def test_estop_between_goal_acceptance_and_execution_is_preserved(self):
+        self.assertTrue(self.node.goal_callback(self.goal.request))
+        self.node.emergency_stop_callback(SimpleNamespace(data=True))
+        self.assertFalse(self.node.goal_callback(self.goal.request))
+        self.node.emergency_stop_callback(SimpleNamespace(data=False))
+        self.assertFalse(self.node.execute_callback(self.goal).success)
+        self.assertEqual(self.goal.terminal, "aborted")
+        self.assertTrue(all(v == 0 for _, v, _, _ in self.drives))
+
+    def test_one_close_frame_is_not_counted_again_without_new_messages(self):
+        self.input = lambda now: ([0.5, 0.98, 0.2, 0.3] if now <= 1.5 else
+                                  [0.5, 0.98, 0.5, 0.3] if now < 1.56 else None)
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+
+    def test_low_confidence_close_detections_do_not_latch(self):
+        self.input = lambda now: ([0.5, 0.6, 0.5, 0.3] if now > 1.5
+                                  else self.close_target(now))
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+
+    def test_close_box_requires_vehicle_alignment_not_just_camera_centering(self):
+        self.node.camera_angle_callback(SimpleNamespace(data=45.0))
+        self.input = self.close_target
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+
+    def test_reverse_final_approach_keeps_direction_and_zero_steering(self):
+        self.node.camera_angle_callback(SimpleNamespace(data=180.0))
+        self.input = self.close_target
+        self.assertTrue(self.execute().success)
+        final = [(v, s) for t, v, s, _ in self.drives
+                 if t >= self.node._final_started and v]
+        self.assertTrue(final)
+        self.assertTrue(all(v < 0 and s == 0 for v, s in final))
+
+    def test_final_speed_never_exceeds_goal_limit(self):
+        self.goal = Goal(approach_speed=0.01)
+        self.input = self.close_target
+        self.assertTrue(self.execute().success)
+        self.assertTrue(all(abs(v) <= 0.01 for _, v, _, _ in self.drives))
+
+    def test_five_field_creep_detection_enters_final_approach(self):
+        self.input = lambda now: self.close_target(now) + [0.95]
+        self.assertTrue(self.execute().success)
+        self.assertIsNotNone(self.node._final_started)
+
+    def test_bottom_edge_slows_but_does_not_replace_area_trigger(self):
+        self.goal = Goal(approach_speed=0.08)
+        self.input = lambda now: [0.5, 0.98, 0.2, 0.3, 0.95]
+        self.assertFalse(self.execute().success)
+        self.assertIsNone(self.node._final_started)
+        self.assertTrue(any(v > 0 for _, v, _, _ in self.drives))
+        self.assertTrue(all(abs(v) <= 0.02 for _, v, _, _ in self.drives))
+
+    def test_existing_creep_parameter_names_and_duration_override(self):
+        FakeNode.overrides = {"final_approach_timeout_sec": 0.4,
+                              "final_trigger_frames": 4}
+        node = ACTION.TntSearchActionServer()
+        self.assertEqual(node.final_duration, 0.4)
+        self.assertEqual(node.final_frames, 4)
+        FakeNode.overrides["final_approach_duration_sec"] = 0.5
+        node = ACTION.TntSearchActionServer()
+        self.assertEqual(node.final_duration, 0.5)
+
+    def test_final_approach_contact_pulse_is_latched(self):
+        self.input = self.close_target
+        def contact():
+            if self.node.state == "FINAL_APPROACH":
+                self.node.contact_callback(SimpleNamespace(data=True))
+                self.node.contact_callback(SimpleNamespace(data=False))
+        self.after_tick = contact
+        result = self.execute()
+        self.assertTrue(result.success)
+        self.assertIn("on contact", result.message)
+        self.assertLess(self.now - self.node._final_started, self.node.final_duration)
+
+    def test_final_approach_cancel_shutdown_and_estop_stop(self):
+        for event in ("cancel", "shutdown", "estop"):
+            with self.subTest(event=event):
+                self.setUp()
+                self.input = self.close_target
+                event_at = []
+                def interrupt():
+                    if self.node.state != "FINAL_APPROACH" or event_at:
+                        return
+                    event_at.append(len(self.drives))
+                    if event == "cancel":
+                        self.goal.is_cancel_requested = True
+                        self.node.cancel_callback(self.goal)
+                    elif event == "shutdown":
+                        self.node.stop()
+                    else:
+                        self.node.emergency_stop_callback(SimpleNamespace(data=True))
+                        self.node.emergency_stop_callback(SimpleNamespace(data=False))
+                self.after_tick = interrupt
+                result = self.execute()
+                self.assertFalse(result.success)
+                self.assertEqual(self.goal.terminal,
+                                 "canceled" if event == "cancel" else "aborted")
+                self.assertTrue(event_at)
+                self.assertTrue(all(v == s == 0 for _, v, s, _
+                                    in self.drives[event_at[0]:]))
+                if event == "estop":
+                    self.assertIn("emergency stop", result.message)
+
+    def test_overall_timeout_wins_during_final_approach(self):
+        self.goal = Goal(timeout_sec=2.0)
+        self.input = self.close_target
+        self.assertFalse(self.execute().success)
+        self.assertIsNotNone(self.node._final_started)
+        self.assertEqual(self.goal.terminal, "aborted")
+        self.assertLess(self.now - self.node._final_started, self.node.final_duration)
+
+    def test_new_goal_resets_latch_and_requires_new_confirmation(self):
+        self.input = self.close_target
+        self.assertTrue(self.execute().success)
+        self.goal = Goal(timeout_sec=1.0)
+        self.input = lambda now: None
+        before = len(self.drives)
+        self.assertTrue(self.node.goal_callback(self.goal.request))
+        self.assertIsNone(self.node._final_started)
+        self.assertEqual(self.node._final_count, 0)
+        self.assertFalse(self.node.execute_callback(self.goal).success)
+        self.assertTrue(all(v == 0 for _, v, _, _ in self.drives[before:]))
+
+    def test_invalid_final_parameters_rejected(self):
+        for name, value in (("final_approach_speed", float("nan")),
+                            ("final_approach_duration_sec", 0.0),
+                            ("final_approach_duration_sec", 6.0),
+                            ("final_approach_alignment_deg", 90.0),
+                            ("final_approach_confirm_frames", 1)):
+            with self.subTest(name=name, value=value):
+                FakeNode.overrides = {name: value}
+                with self.assertRaises(ValueError):
+                    ACTION.TntSearchActionServer()
 
     def test_missing_camera_ack_never_drives(self):
         self.tick = lambda duration: None
