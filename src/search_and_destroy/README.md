@@ -68,7 +68,7 @@ environment:
 
 ```bash
 ros2 launch search_and_destroy tnt_search.launch.py \
-  serial_port:=/dev/ttyACM0 \
+  serial_port:=/dev/serial/by-id/usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00 \
   udp_port:=5005 \
   camera_fov_deg:=70.0 \
   minimum_confidence:=0.5 \
@@ -79,6 +79,21 @@ This launch starts the UDP receiver, camera pan Arduino node, movement adapter,
 action server, and UCSD VESC driver. Do not launch the VESC driver a second
 time or run another car-control publisher such as lane following at the same
 time.
+
+The Arduino and VESC use separate persistent `/dev/serial/by-id` paths so USB
+enumeration order cannot make both drivers open `/dev/ttyACM0`. The Arduino path
+can be overridden with `serial_port` if its USB ID differs. When creating the
+ROS container with the repository's `make session` target, host `/dev` is bound
+into the container; the container must see both the by-id links and their
+device nodes. The target also uses host networking, which lets the UDP receiver
+share the Pi's loopback interface with the Pi-side detector.
+
+The VESC path is `/dev/serial/by-id/usb-STMicroelectronics_ChibiOS_RT_Virtual_COM_Port_304-if00`.
+Recreate any container made before this change with the updated `make session`
+target; a ROS launch cannot add a host device mount to an existing container.
+
+The host and the ROS container should both resolve this path to a character
+device: `/dev/serial/by-id/usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00`.
 
 ## Start an action
 

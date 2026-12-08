@@ -31,7 +31,10 @@ def generate_launch_description():
         [
             DeclareLaunchArgument(
                 "serial_port",
-                default_value="/dev/ttyACM0",
+                default_value=(
+                    "/dev/serial/by-id/"
+                    "usb-Arduino_UNO_R4_Minima_38131A0F3632303314A633334B572F2B-if00"
+                ),
                 description="Serial port for the camera pan Arduino",
             ),
             DeclareLaunchArgument(

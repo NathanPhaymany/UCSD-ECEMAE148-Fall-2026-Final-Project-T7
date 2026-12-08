@@ -56,6 +56,7 @@ session:
 			--rm \
 			--privileged \
 			--net=host \
+			--mount type=bind,src=/dev,dst=/dev \
 			--gpus all \
 			-e NVIDIA_DRIVER_CAPABILITIES=all \
 			-e DISPLAY=${DISPLAY} \
@@ -75,6 +76,7 @@ session:
 			--rm \
 			--privileged \
 			--net=host \
+			--mount type=bind,src=/dev,dst=/dev \
 			-e DISPLAY=${DISPLAY} \
 			-v /dev/bus/usb:/dev/bus/usb \
 			--device-cgroup-rule='c 189:* rmw' \
