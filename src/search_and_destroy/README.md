@@ -268,7 +268,7 @@ this version. A locally modified action server may have a different limit.
 This branch adds a final low-speed creep triggered when either the TNT box's
 bottom edge reaches `final_trigger_bottom_y` for `final_trigger_frames`
 distinct detections, or its area reaches the action goal's `stop_bbox_area`.
-Defaults are `0.90`, `3`, `0.04` speed, and a `0.6` second cap. During this
+Defaults are `0.90`, `3`, `0.09` speed, and a `0.6` second cap. During this
 short phase camera tracking pauses; fresh detections can still update steering,
 and the last bearing is retained briefly if TNT drops below the frame. The
 action stops automatically at the cap and reports that physical contact was
@@ -281,7 +281,7 @@ Override the creep settings on the full launch command, for example:
 ros2 launch search_and_destroy tnt_search.launch.py \
   detection_source:=direct align_resume_tolerance_deg:=4.0 \
   final_trigger_bottom_y:=0.90 final_trigger_frames:=3 \
-  final_approach_speed:=0.04 final_approach_timeout_sec:=0.6
+  final_approach_speed:=0.09 final_approach_timeout_sec:=0.6
 ```
 
 ## V2 camera-only scan with early pause

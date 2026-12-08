@@ -31,7 +31,7 @@ class TntSearchActionServer(TntScanStageV2):
         self.declare_parameter("control_period_sec", 0.05)
         self.declare_parameter("final_trigger_bottom_y", 0.90)
         self.declare_parameter("final_trigger_frames", 3)
-        self.declare_parameter("final_approach_speed", 0.04)
+        self.declare_parameter("final_approach_speed", 0.09)
         self.declare_parameter("final_approach_timeout_sec", 0.6)
         self.control_period = float(self.get_parameter("control_period_sec").value)
         self.final_trigger_bottom_y = float(
@@ -53,8 +53,8 @@ class TntSearchActionServer(TntScanStageV2):
         if self.final_trigger_frames < 1:
             raise ValueError("final_trigger_frames must be at least 1")
         if (not math.isfinite(self.final_approach_speed)
-                or not 0.0 < self.final_approach_speed <= 0.05):
-            raise ValueError("final_approach_speed must be in (0, 0.05]")
+                or not 0.0 < self.final_approach_speed <= 0.1):
+            raise ValueError("final_approach_speed must be in (0, 0.1]")
         if (not math.isfinite(self.final_approach_timeout)
                 or not 0.0 < self.final_approach_timeout <= 1.0):
             raise ValueError("final_approach_timeout_sec must be in (0, 1]")
