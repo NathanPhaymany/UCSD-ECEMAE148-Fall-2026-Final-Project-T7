@@ -194,14 +194,14 @@ In the other two Pi-host terminals, enter the already-running container:
 docker exec -it robocar_team7 bash
 ```
 
-In a Docker terminal, check out and build the `action` branch:
+In a Docker terminal, check out and build the `codex/tnt-final-creep` branch:
 
 ```bash
 cd /home/projects/ros2_ws
 git status --short
 git fetch origin
-git switch action
-git pull --ff-only origin action
+git switch codex/tnt-final-creep
+git pull --ff-only origin codex/tnt-final-creep
 source_ros2
 export ROS_DOMAIN_ID=7
 colcon build --packages-up-to search_and_destroy
@@ -262,6 +262,27 @@ integrated server. Do not confuse image centering with pointing the car toward
 TNT: the car-relative bearing also includes camera yaw.
 The action branch accepts `approach_speed` up to 0.1; use at most 0.09 with
 this version. A locally modified action server may have a different limit.
+
+### Bounded final creep experiment
+
+This branch adds a final low-speed creep triggered when either the TNT box's
+bottom edge reaches `final_trigger_bottom_y` for `final_trigger_frames`
+distinct detections, or its area reaches the action goal's `stop_bbox_area`.
+Defaults are `0.90`, `3`, `0.04` speed, and a `0.6` second cap. During this
+short phase camera tracking pauses; fresh detections can still update steering,
+and the last bearing is retained briefly if TNT drops below the frame. The
+action stops automatically at the cap and reports that physical contact was
+not independently confirmed. Use this only with a clear test area and an
+operator ready to cancel the action.
+
+Override the creep settings on the full launch command, for example:
+
+```bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=direct align_resume_tolerance_deg:=4.0 \
+  final_trigger_bottom_y:=0.90 final_trigger_frames:=3 \
+  final_approach_speed:=0.04 final_approach_timeout_sec:=0.6
+```
 
 ## V2 camera-only scan with early pause
 

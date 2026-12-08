@@ -29,9 +29,35 @@ class TntSearchActionServer(TntScanStageV2):
         self.declare_parameter("action_name", "/search_tnt")
         self.declare_parameter("movement_request_topic", "/movement/request")
         self.declare_parameter("control_period_sec", 0.05)
+        self.declare_parameter("final_trigger_bottom_y", 0.90)
+        self.declare_parameter("final_trigger_frames", 3)
+        self.declare_parameter("final_approach_speed", 0.04)
+        self.declare_parameter("final_approach_timeout_sec", 0.6)
         self.control_period = float(self.get_parameter("control_period_sec").value)
+        self.final_trigger_bottom_y = float(
+            self.get_parameter("final_trigger_bottom_y").value
+        )
+        self.final_trigger_frames = int(
+            self.get_parameter("final_trigger_frames").value
+        )
+        self.final_approach_speed = float(
+            self.get_parameter("final_approach_speed").value
+        )
+        self.final_approach_timeout = float(
+            self.get_parameter("final_approach_timeout_sec").value
+        )
         if not math.isfinite(self.control_period) or not 0 < self.control_period <= 0.1:
             raise ValueError("control_period_sec must be in (0, 0.1]")
+        if not 0.0 < self.final_trigger_bottom_y <= 1.0:
+            raise ValueError("final_trigger_bottom_y must be in (0, 1]")
+        if self.final_trigger_frames < 1:
+            raise ValueError("final_trigger_frames must be at least 1")
+        if (not math.isfinite(self.final_approach_speed)
+                or not 0.0 < self.final_approach_speed <= 0.05):
+            raise ValueError("final_approach_speed must be in (0, 0.05]")
+        if (not math.isfinite(self.final_approach_timeout)
+                or not 0.0 < self.final_approach_timeout <= 1.0):
+            raise ValueError("final_approach_timeout_sec must be in (0, 1]")
         self.movement_publisher = self.create_publisher(
             Twist, str(self.get_parameter("movement_request_topic").value), 10,
         )
@@ -102,6 +128,9 @@ class TntSearchActionServer(TntScanStageV2):
         message = "Search timed out before the TNT reached the stopping threshold."
         target_bearing = 0.0
         confidence = 0.0
+        final_started_at = None
+        final_detection_count = 0
+        final_last_sequence = -1
         self.publish_drive(0.0, 0.0)
         try:
             with self._state_lock:
@@ -112,28 +141,66 @@ class TntSearchActionServer(TntScanStageV2):
                 if goal_handle.is_cancel_requested:
                     break
                 with self._state_lock:
-                    self.control_loop()
                     now = time.monotonic()
+                    if final_started_at is None:
+                        self.control_loop()
                     target_acquired = target_acquired or self.state == "aligning"
                     fresh = (self.observation is not None
                              and 0 <= now - self.observation_stamp <= self.observation_timeout)
                     phase = self.state
                     throttle = steering = 0.0
+                    if final_started_at is not None:
+                        phase = "final_approach"
+                        if fresh and self.camera_angle is not None:
+                            center_x, confidence, *_box_data = self.observation
+                            target_bearing = bearing_from_detection(
+                                self.camera_angle, center_x, self.camera_fov,
+                            )
+                        # Keep the last measured bearing for a short bounded
+                        # creep after the target drops below the image.
+                        throttle, steering, _ = approach_command(
+                            target_bearing, 0.0, self.final_approach_speed, 1.0,
+                        )
+                        if now - final_started_at >= self.final_approach_timeout:
+                            success = True
+                            throttle = steering = 0.0
                     # No driving during acquisition, camera corrections, their
                     # settling windows, missing ACKs, or absent/stale detections.
-                    if (fresh and self.camera_angle is not None
+                    elif (fresh and self.camera_angle is not None
                             and self.state == "aligning" and self.status == "aligned"
                             and self.alignment.centered and not self.alignment.pending
                             and not self.awaiting_camera_feedback):
-                        center_x, confidence, width, height = self.observation
+                        center_x, confidence, width, height = self.observation[:4]
+                        bottom_y = (
+                            self.observation[4] if len(self.observation) > 4 else None
+                        )
                         target_bearing = bearing_from_detection(
                             self.camera_angle, center_x, self.camera_fov,
                         )
-                        throttle, steering, success = approach_command(
-                            target_bearing, width * height,
-                            float(goal.approach_speed), float(goal.stop_bbox_area),
-                        )
-                        phase = "approaching"
+                        if self.detection_sequence != final_last_sequence:
+                            final_last_sequence = self.detection_sequence
+                            if (bottom_y is not None
+                                    and bottom_y >= self.final_trigger_bottom_y):
+                                final_detection_count += 1
+                            else:
+                                final_detection_count = 0
+                        if (final_detection_count >= self.final_trigger_frames
+                                or width * height >= float(goal.stop_bbox_area)):
+                            final_started_at = now
+                            phase = "final_approach"
+                            self.get_logger().info(
+                                "Starting bounded final creep from near-bottom TNT box"
+                            )
+                            throttle, steering, _ = approach_command(
+                                target_bearing, 0.0,
+                                self.final_approach_speed, 1.0,
+                            )
+                        else:
+                            throttle, steering, _ = approach_command(
+                                target_bearing, width * height,
+                                float(goal.approach_speed), float(goal.stop_bbox_area),
+                            )
+                            phase = "approaching"
                     elif self.state == "aligning" and not fresh:
                         phase = "waiting_for_detection"
                     if self.state == "positioning":
@@ -149,7 +216,10 @@ class TntSearchActionServer(TntScanStageV2):
                     self.publish_feedback(goal_handle, phase, progress,
                                           target_bearing, confidence)
                 if success:
-                    message = "TNT reached the configured image-size threshold."
+                    message = (
+                        "Completed bounded final creep; physical contact was "
+                        "not independently confirmed."
+                    )
                     break
                 self._stopping.wait(min(self.control_period,
                                         max(0.0, deadline - time.monotonic())))
