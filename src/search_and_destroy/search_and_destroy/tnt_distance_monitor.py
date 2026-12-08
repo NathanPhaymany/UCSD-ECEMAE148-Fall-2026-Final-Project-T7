@@ -7,7 +7,10 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32MultiArray, String
 
-from .detection_utils import parse_direct_detection, parse_tnt_detection
+from .detection_utils import (
+    parse_direct_observation,
+    parse_tnt_observation,
+)
 
 
 def estimate_distance_m(bbox_area, reference_bbox_area, reference_distance_m):
@@ -109,12 +112,12 @@ class TntDistanceMonitor(Node):
 
     def detection_callback(self, msg):
         if self.detection_source == "udp":
-            observation = parse_tnt_detection(
+            observation = parse_tnt_observation(
                 msg.data,
                 self.minimum_confidence,
             )
         else:
-            observation = parse_direct_detection(
+            observation = parse_direct_observation(
                 msg.data,
                 self.minimum_confidence,
             )
