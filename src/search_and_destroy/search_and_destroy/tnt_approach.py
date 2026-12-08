@@ -98,7 +98,7 @@ def approach_command(
     if reverse:
         steering_error -= math.copysign(180.0, bearing)
 
-    steering = max(-1.0, min(1.0, steering_gain * steering_error))
+    steering = -max(-1.0, min(1.0, steering_gain * steering_error))
     throttle = approach_speed * (1.0 - 0.5 * abs(steering))
     if steering_far_area is not None:
         # Preserve the original bearing-based throttle reduction when softening turns.
