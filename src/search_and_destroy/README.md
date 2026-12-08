@@ -250,7 +250,7 @@ source install/setup.bash
 export ROS_DOMAIN_ID=7
 ros2 action send_goal /search_tnt \
   search_and_destroy_interfaces/action/SearchTnt \
-  "{scan_rate_deg_s: 15.0, approach_speed: 0.09, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.2, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
   --feedback
 ```
 
@@ -260,20 +260,21 @@ Feedback includes `confirming`, `aligning`, `waiting_for_detection`, and
 camera tracker details and reports `publishes_car_commands: true` for the
 integrated server. Do not confuse image centering with pointing the car toward
 TNT: the car-relative bearing also includes camera yaw.
-The action branch accepts `approach_speed` up to 0.1; use at most 0.09 with
-this version. A locally modified action server may have a different limit.
+This branch accepts `approach_speed` up to `0.5`. The example uses `0.2` as a
+starting point; increase it gradually during controlled testing.
 
-### Bounded final creep experiment
+### Bounded final ram attempt
 
-This branch adds a final low-speed creep triggered when either the TNT box's
+This branch adds a short, bounded ram attempt triggered when either the TNT box's
 bottom edge reaches `final_trigger_bottom_y` for `final_trigger_frames`
 distinct detections, or its area reaches the action goal's `stop_bbox_area`.
-Defaults are `0.90`, `3`, `0.09` speed, and a `0.6` second cap. During this
+Defaults are `0.90`, `3`, `0.4` speed, and a `0.5` second cap. During this
 short phase camera tracking pauses; fresh detections can still update steering,
 and the last bearing is retained briefly if TNT drops below the frame. The
 action stops automatically at the cap and reports that physical contact was
-not independently confirmed. Use this only with a clear test area and an
-operator ready to cancel the action.
+not independently confirmed. `movement_max_throttle` defaults to `0.5` so the
+movement adapter passes this ram command through. Use this only with a clear
+test area and an operator ready to cancel the action.
 
 Override the creep settings on the full launch command, for example:
 
@@ -281,7 +282,8 @@ Override the creep settings on the full launch command, for example:
 ros2 launch search_and_destroy tnt_search.launch.py \
   detection_source:=direct align_resume_tolerance_deg:=4.0 \
   final_trigger_bottom_y:=0.90 final_trigger_frames:=3 \
-  final_approach_speed:=0.09 final_approach_timeout_sec:=0.6
+  final_approach_speed:=0.4 final_approach_timeout_sec:=0.5 \
+  movement_max_throttle:=0.5
 ```
 
 ## V2 camera-only scan with early pause

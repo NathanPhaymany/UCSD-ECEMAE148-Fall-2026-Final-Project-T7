@@ -15,7 +15,7 @@ class Movement(Node):
         super().__init__("movement")
         self.declare_parameter("request_topic", "/movement/request")
         self.declare_parameter("cmd_vel_topic", "/cmd_vel")
-        self.declare_parameter("max_throttle", 0.1)
+        self.declare_parameter("max_throttle", 0.5)
         self.declare_parameter("max_steering", 1.0)
         self.declare_parameter("command_timeout_sec", 0.5)
 

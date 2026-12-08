@@ -27,8 +27,8 @@ def generate_launch_description():
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
         "final_trigger_bottom_y": "0.90",
-        "final_approach_speed": "0.09",
-        "final_approach_timeout_sec": "0.6",
+        "final_approach_speed": "0.4",
+        "final_approach_timeout_sec": "0.5",
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
@@ -50,6 +50,7 @@ def generate_launch_description():
               for name, value in tracking_defaults.items()],
             DeclareLaunchArgument("acquire_frames", default_value="3"),
             DeclareLaunchArgument("final_trigger_frames", default_value="3"),
+            DeclareLaunchArgument("movement_max_throttle", default_value="0.5"),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -102,7 +103,13 @@ def generate_launch_description():
                 executable="movement",
                 name="movement",
                 output="screen",
-                parameters=[{"cmd_vel_topic": "/cmd_vel"}],
+                parameters=[{
+                    "cmd_vel_topic": "/cmd_vel",
+                    "max_throttle": ParameterValue(
+                        LaunchConfiguration("movement_max_throttle"),
+                        value_type=float,
+                    ),
+                }],
             ),
             Node(
                 package="search_and_destroy",
