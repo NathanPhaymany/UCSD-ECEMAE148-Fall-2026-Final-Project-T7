@@ -26,6 +26,10 @@ def generate_launch_description():
         "align_resume_tolerance_deg": "5.0",
         "observation_timeout_sec": "0.5",
         "target_lost_timeout_sec": "1.0",
+        'steering_far_area': '0.0',
+        'far_steering_limit': '0.25',
+        'near_steering_limit': '0.6',
+        'steering_scale': '1.0',
     }
     serial_port = LaunchConfiguration("serial_port")
     udp_port = LaunchConfiguration("udp_port")
@@ -46,6 +50,7 @@ def generate_launch_description():
             *[DeclareLaunchArgument(name, default_value=value)
               for name, value in tracking_defaults.items()],
             DeclareLaunchArgument("acquire_frames", default_value="3"),
+            DeclareLaunchArgument('area_steering_enabled', default_value='true'),
             DeclareLaunchArgument(
                 "detection_source",
                 default_value="udp",
@@ -110,6 +115,8 @@ def generate_launch_description():
                         "camera_fov_deg": camera_fov_deg,
                         "minimum_confidence": minimum_confidence,
                         "detection_source": detection_source,
+                        'area_steering_enabled': ParameterValue(
+                            LaunchConfiguration('area_steering_enabled'), value_type=bool),
                         **{
                             name: ParameterValue(LaunchConfiguration(name), value_type=float)
                             for name in tracking_defaults

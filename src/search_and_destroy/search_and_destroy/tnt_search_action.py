@@ -29,6 +29,25 @@ class TntSearchActionServer(TntScanStageV2):
         self.declare_parameter("action_name", "/search_tnt")
         self.declare_parameter("movement_request_topic", "/movement/request")
         self.declare_parameter("control_period_sec", 0.05)
+        self.declare_parameter('steering_scale', 1.0)
+        self.steering_scale = float(self.get_parameter('steering_scale').value)
+        if not math.isfinite(self.steering_scale) or not 0.0 < self.steering_scale <= 1.0:
+            raise ValueError('steering_scale must be finite and in (0, 1]')
+        self.declare_parameter('area_steering_enabled', True)
+        self.declare_parameter('steering_far_area', 0.0)
+        self.declare_parameter('far_steering_limit', 0.25)
+        self.declare_parameter('near_steering_limit', 0.6)
+        self.area_steering_enabled = self.get_parameter('area_steering_enabled').value
+        self.steering_far_area = float(self.get_parameter('steering_far_area').value)
+        self.far_steering_limit = float(self.get_parameter('far_steering_limit').value)
+        self.near_steering_limit = float(self.get_parameter('near_steering_limit').value)
+        settings = (self.steering_far_area, self.far_steering_limit, self.near_steering_limit)
+        if not all(math.isfinite(value) for value in settings):
+            raise ValueError('area steering settings must be finite')
+        if not 0.0 <= self.steering_far_area < 0.95:
+            raise ValueError('steering_far_area must be in [0, 0.95)')
+        if not 0.0 < self.far_steering_limit <= self.near_steering_limit <= 1.0:
+            raise ValueError('require 0 < far_steering_limit <= near_steering_limit <= 1')
         self.control_period = float(self.get_parameter("control_period_sec").value)
         if not math.isfinite(self.control_period) or not 0 < self.control_period <= 0.1:
             raise ValueError("control_period_sec must be in (0, 0.1]")
@@ -79,6 +98,9 @@ class TntSearchActionServer(TntScanStageV2):
         if not 0.001 <= goal.stop_bbox_area <= 0.95:
             self.get_logger().warning("stop_bbox_area must be in [0.001, 0.95]")
             return GoalResponse.REJECT
+        if self.area_steering_enabled and self.steering_far_area >= goal.stop_bbox_area:
+            self.get_logger().warning('steering_far_area must be below goal stop_bbox_area')
+            return GoalResponse.REJECT
         if not 1.0 <= goal.timeout_sec <= 600.0:
             self.get_logger().warning("timeout_sec must be in [1, 600]")
             return GoalResponse.REJECT
@@ -107,6 +129,16 @@ class TntSearchActionServer(TntScanStageV2):
             with self._state_lock:
                 self.reset_search()
                 self.scan_rate = float(goal.scan_rate_deg_s)
+                far_area = None
+                if self.area_steering_enabled:
+                    far_area = self.steering_far_area
+                    if far_area == 0.0:
+                        far_area = 0.25 * goal.stop_bbox_area
+                    self.get_logger().info(
+                        f'Area steering: far_area={far_area:.4f}, '
+                        f'near_area={goal.stop_bbox_area:.4f}, '
+                        f'limits={self.far_steering_limit:.2f}..{self.near_steering_limit:.2f}'
+                    )
             while (rclpy.ok() and not self._stopping.is_set()
                    and time.monotonic() < deadline):
                 if goal_handle.is_cancel_requested:
@@ -132,6 +164,9 @@ class TntSearchActionServer(TntScanStageV2):
                         throttle, steering, success = approach_command(
                             target_bearing, width * height,
                             float(goal.approach_speed), float(goal.stop_bbox_area),
+                            steering_far_area=far_area,
+                            far_steering_limit=self.far_steering_limit,
+                            near_steering_limit=self.near_steering_limit,
                         )
                         phase = "approaching"
                     elif self.state == "aligning" and not fresh:
@@ -200,7 +235,7 @@ class TntSearchActionServer(TntScanStageV2):
     def publish_drive(self, throttle, steering):
         msg = Twist()
         msg.linear.x = float(max(-0.5, min(0.5, throttle)))
-        msg.angular.z = float(max(-1.0, min(1.0, steering)))
+        msg.angular.z = float(self.steering_scale * max(-1.0, min(1.0, steering)))
         self.movement_publisher.publish(msg)
 
     @staticmethod

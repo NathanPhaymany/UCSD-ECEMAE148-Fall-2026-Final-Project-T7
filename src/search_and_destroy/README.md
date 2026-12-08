@@ -94,6 +94,64 @@ After updating this package, rebuild with
 `install/setup.bash` before running the new monitor. Its existing installation
 rules include the new launch file.
 
+### Shape vehicle steering using target distance
+
+To reduce every vehicle steering command to 80% of the earlier recovery
+controller, launch with `area_steering_enabled:=false steering_scale:=0.8`.
+`steering_scale` defaults to `1.0` and supports values in `(0, 1]`. It multiplies
+the final normalized steering command in both directions. For example,
+commands of `0.2`, `0.5`, and `1.0` become `0.16`, `0.4`, and `0.8`. Throttle
+uses its existing schedule. Restart the launch when changing this setting.
+With area steering enabled, this same parameter scales the whole area-based
+curve: far and near limits of `0.25` and `0.6` become `0.2` and `0.48`.
+
+The driving action scales its bearing-based steering with bounding-box area.
+Smaller boxes indicate a farther target and give gentler corrections. As area
+approaches the goal's `stop_bbox_area`, the steering scale smoothly increases
+to the configured near limit. The same target and camera give relative range
+`sqrt(stop_bbox_area / current_area)`, measured in multiples of the distance at
+the stop area. Absolute distance calibration cancels out of this scaling.
+The distance monitor's meter estimate can still be calibrated separately.
+
+Use your measured far area in the launch command. For example, if the block
+occupies 2% of the frame far away and 12% at the stopping distance:
+
+```bash
+ros2 launch search_and_destroy tnt_search.launch.py \
+  detection_source:=direct align_resume_tolerance_deg:=4.0 \
+  steering_far_area:=0.02 \
+  far_steering_limit:=0.25 near_steering_limit:=0.6
+```
+
+Then send an action goal with your measured near area:
+
+```bash
+ros2 action send_goal /search_tnt \
+  search_and_destroy_interfaces/action/SearchTnt \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.2, stop_bbox_area: 0.12, timeout_sec: 30.0}" \
+  --feedback
+```
+
+Both areas are normalized fractions of the entire frame, so enter `0.02` for
+2%. `steering_far_area` must be less than the goal's `stop_bbox_area`. Its default
+`0.0` automatically selects one quarter of the goal's stop area. Shaping is
+enabled by default; `area_steering_enabled:=false` restores the previous steering.
+
+The far and near limits are fractions of the controller's normalized maximum
+steering, with `0 < far_steering_limit <= near_steering_limit <= 1`. The limits
+scale the full proportional steering command, including small corrections. At
+or below the far area the default maximum is 0.25, and just before stopping it
+approaches 0.6. These values do not specify measured wheel angles in degrees.
+Setting both limits to the same value gives a constant steering scale.
+
+The blend uses inverse-square range and a smoothstep curve to avoid a sudden
+jump at the far and near boundaries. It uses each fresh detection and does not
+filter the detection stream in time. The original bearing-based throttle
+reduction is retained, so softened steering does not raise commanded throttle.
+The startup goal log reports both areas and limits. Camera-pan tracking uses its
+existing gain and settling settings; these new settings apply to vehicle steering.
+Validate tuning on the vehicle with the same model and target orientation.
+
 Build the ROS workspace and source its overlay:
 
 ```bash

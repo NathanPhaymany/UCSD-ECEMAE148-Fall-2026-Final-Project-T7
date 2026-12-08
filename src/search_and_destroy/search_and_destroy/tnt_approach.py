@@ -33,17 +33,47 @@ def bearing_from_detection(camera_angle_deg, center_x, horizontal_fov_deg):
     return wrap_degrees(camera_angle_deg + image_angle)
 
 
+def area_steering_scale(bbox_area, near_area, far_area, far_limit, near_limit):
+    """Blend steering limits using range relative to the near-area distance.
+
+    For the same target and camera, range is proportional to 1 / sqrt(area).
+    Absolute distance calibration cancels out of this interpolation.
+    """
+    values = (bbox_area, near_area, far_area, far_limit, near_limit)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError('area steering settings must be finite')
+    if not 0.0 <= bbox_area <= 1.0 or not 0.0 < far_area < near_area <= 1.0:
+        raise ValueError('require area in [0, 1] and 0 < far_area < near_area <= 1')
+    if not 0.0 < far_limit <= near_limit <= 1.0:
+        raise ValueError('require 0 < far steering limit <= near limit <= 1')
+    if bbox_area <= far_area:
+        return far_limit
+    if bbox_area >= near_area:
+        return near_limit
+
+    far_range = math.sqrt(near_area / far_area)
+    current_range = math.sqrt(near_area / bbox_area)
+    progress = (far_range - current_range) / (far_range - 1.0)
+    # Smoothstep avoids an abrupt slope change at either calibrated area.
+    blend = progress * progress * (3.0 - 2.0 * progress)
+    return far_limit + (near_limit - far_limit) * blend
+
+
 def approach_command(
     target_bearing_deg,
     bbox_area,
     approach_speed,
     stop_bbox_area,
     steering_gain=1.0 / 60.0,
+    steering_far_area=None,
+    far_steering_limit=0.25,
+    near_steering_limit=0.6,
 ):
     """Return ``(throttle, steering, arrived)`` for a visual approach.
 
     Bounding-box area is used as a distance proxy because this model publishes
-    2-D detections and does not provide stereo depth.
+    2-D detections and does not provide stereo depth. Supplying steering_far_area
+    scales steering between far and near limits as the target approaches.
     """
     values = (
         target_bearing_deg,
@@ -70,6 +100,12 @@ def approach_command(
 
     steering = max(-1.0, min(1.0, steering_gain * steering_error))
     throttle = approach_speed * (1.0 - 0.5 * abs(steering))
+    if steering_far_area is not None:
+        # Preserve the original bearing-based throttle reduction when softening turns.
+        steering *= area_steering_scale(
+            bbox_area, stop_bbox_area, steering_far_area,
+            far_steering_limit, near_steering_limit,
+        )
     if reverse:
         throttle = -throttle
     return float(throttle), float(steering), False

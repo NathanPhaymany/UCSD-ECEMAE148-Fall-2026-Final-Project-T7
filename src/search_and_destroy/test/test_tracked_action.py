@@ -263,6 +263,38 @@ class TestTrackedAction(unittest.TestCase):
         self.assertTrue(self.node.goal_callback(self.goal.request))
         self.assertFalse(self.node.goal_callback(self.goal.request))
 
+    def test_area_shaping_is_used_in_the_action_loop(self):
+        self.node.camera_angle_callback(SimpleNamespace(data=30.0))
+        self.node.steering_far_area = 0.02
+        self.input = lambda now: [0.5, 0.98, 0.2, 0.1] if now < 2 else [0.5, 0.98, 0.4, 0.2]
+        self.execute()
+        far = [abs(s) for t, v, s, _ in self.drives if t < 2 and v]
+        near = [abs(s) for t, v, s, _ in self.drives if t >= 2 and v]
+        self.assertTrue(far)
+        self.assertTrue(near)
+        self.assertLess(max(far), min(near))
+        self.assertLessEqual(max(far), 0.25)
+        self.assertLessEqual(max(near), 0.6)
+
+    def test_explicit_far_area_must_be_below_goal_stop_area(self):
+        self.node.steering_far_area = 0.12
+        self.assertFalse(self.node.goal_callback(self.goal.request))
+
+    def test_area_shaping_can_be_disabled_for_original_turns(self):
+        self.node.area_steering_enabled = False
+        self.node.camera_angle_callback(SimpleNamespace(data=60.0))
+        self.execute()
+        self.assertTrue(any(v and abs(s) > 0.6 for _, v, s, _ in self.drives))
+
+    def test_invalid_area_steering_parameters_rejected(self):
+        for values in ({'far_steering_limit': 0.8, 'near_steering_limit': 0.6},
+                       {'far_steering_limit': float('nan')},
+                       {'steering_far_area': -0.1}):
+            with self.subTest(values=values):
+                FakeNode.overrides = values
+                with self.assertRaises(ValueError):
+                    ACTION.TntSearchActionServer()
+
     def test_accepts_requested_speed_and_cap(self):
         for speed in (0.2, 0.5):
             with self.subTest(speed=speed):
@@ -274,6 +306,21 @@ class TestTrackedAction(unittest.TestCase):
         self.assertEqual(self.drives[-1][1:3], (0.5, 1.0))
         self.node.publish_drive(-1.0, -2.0)
         self.assertEqual(self.drives[-1][1:3], (-0.5, -1.0))
+
+    def test_steering_scale_reduces_entire_curve_and_keeps_throttle(self):
+        self.node.steering_scale = 0.8
+        for steering in (-1.0, -0.5, -0.1, 0.0, 0.1, 0.5, 1.0):
+            with self.subTest(steering=steering):
+                self.node.publish_drive(0.2, steering)
+                self.assertEqual(self.drives[-1][1], 0.2)
+                self.assertAlmostEqual(self.drives[-1][2], 0.8 * steering)
+
+    def test_invalid_steering_scale_rejected(self):
+        for scale in (-0.1, 0.0, 1.1, float('nan'), float('inf')):
+            with self.subTest(scale=scale):
+                FakeNode.overrides = {'steering_scale': scale}
+                with self.assertRaises(ValueError):
+                    ACTION.TntSearchActionServer()
 
     def test_movement_adapter_passes_new_cap_and_clamps_excess(self):
         modules = {}
