@@ -347,7 +347,7 @@ source install/setup.bash
 export ROS_DOMAIN_ID=7
 ros2 action send_goal /search_tnt \
   search_and_destroy_interfaces/action/SearchTnt \
-  "{scan_rate_deg_s: 15.0, approach_speed: 0.09, stop_bbox_area: 0.12, timeout_sec: 90.0}" \
+  "{scan_rate_deg_s: 15.0, approach_speed: 0.09, stop_bbox_area: 0.12, timeout_sec: 90.0, ram_throttle: 0.2, ram_duration_sec: 0.4}" \
   --feedback
 ```
 
@@ -360,6 +360,10 @@ TNT: the car-relative bearing also includes camera yaw.
 This recovery branch accepts `approach_speed` in `(0, 0.5]`. The action publisher
 and movement adapter default both cap absolute throttle at `0.5`. These values
 are normalized motor commands, not measured speeds in meters per second.
+`ram_throttle` is a positive throttle magnitude in `[0, 0.5]`; the action chooses
+forward or reverse from the target bearing. `ram_duration_sec` is the ram time
+in seconds and must not exceed `timeout_sec`. Set both ram fields to `0.0` to
+keep the existing stop-at-threshold behavior.
 
 ## V2 camera-only scan with early pause
 

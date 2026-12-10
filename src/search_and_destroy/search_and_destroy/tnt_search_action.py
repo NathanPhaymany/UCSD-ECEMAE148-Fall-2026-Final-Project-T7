@@ -83,6 +83,8 @@ class TntSearchActionServer(TntScanStageV2):
             goal.approach_speed,
             goal.stop_bbox_area,
             goal.timeout_sec,
+            getattr(goal, "ram_throttle", 0.0),
+            getattr(goal, "ram_duration_sec", 0.0),
         )
         if not all(math.isfinite(value) for value in values):
             self.get_logger().warning(
@@ -104,6 +106,21 @@ class TntSearchActionServer(TntScanStageV2):
         if not 1.0 <= goal.timeout_sec <= 600.0:
             self.get_logger().warning("timeout_sec must be in [1, 600]")
             return GoalResponse.REJECT
+        ram_throttle = float(getattr(goal, "ram_throttle", 0.0))
+        ram_duration = float(getattr(goal, "ram_duration_sec", 0.0))
+        if not 0.0 <= ram_throttle <= 0.5:
+            self.get_logger().warning("ram_throttle must be in [0, 0.5]")
+            return GoalResponse.REJECT
+        if not 0.0 <= ram_duration <= goal.timeout_sec:
+            self.get_logger().warning(
+                "ram_duration_sec must be in [0, timeout_sec]"
+            )
+            return GoalResponse.REJECT
+        if (ram_throttle == 0.0) != (ram_duration == 0.0):
+            self.get_logger().warning(
+                "ram_throttle and ram_duration_sec must both be zero or positive"
+            )
+            return GoalResponse.REJECT
 
         with self._state_lock:
             if self._goal_active or self._stopping.is_set():
@@ -120,6 +137,10 @@ class TntSearchActionServer(TntScanStageV2):
         result = SearchTnt.Result()
         deadline = time.monotonic() + float(goal.timeout_sec)
         success = False
+        ram_started_at = None
+        ram_direction = 1.0
+        ram_throttle = float(getattr(goal, "ram_throttle", 0.0))
+        ram_duration = float(getattr(goal, "ram_duration_sec", 0.0))
         target_acquired = False
         message = "Search timed out before the TNT reached the stopping threshold."
         target_bearing = 0.0
@@ -143,6 +164,23 @@ class TntSearchActionServer(TntScanStageV2):
                    and time.monotonic() < deadline):
                 if goal_handle.is_cancel_requested:
                     break
+                if ram_started_at is not None:
+                    now = time.monotonic()
+                    if now - ram_started_at >= ram_duration:
+                        success = True
+                        message = "TNT reached and ram completed."
+                        self.publish_drive(0.0, 0.0)
+                        break
+                    self.publish_drive(ram_direction * ram_throttle, 0.0)
+                    self.publish_feedback(
+                        goal_handle, "ramming", 1.0, target_bearing, confidence,
+                    )
+                    self._stopping.wait(min(
+                        self.control_period,
+                        ram_duration - (now - ram_started_at),
+                        max(0.0, deadline - now),
+                    ))
+                    continue
                 with self._state_lock:
                     self.control_loop()
                     now = time.monotonic()
@@ -161,7 +199,7 @@ class TntSearchActionServer(TntScanStageV2):
                         target_bearing = bearing_from_detection(
                             self.camera_angle, center_x, self.camera_fov,
                         )
-                        throttle, steering, success = approach_command(
+                        throttle, steering, arrived = approach_command(
                             target_bearing, width * height,
                             float(goal.approach_speed), float(goal.stop_bbox_area),
                             steering_far_area=far_area,
@@ -169,6 +207,15 @@ class TntSearchActionServer(TntScanStageV2):
                             near_steering_limit=self.near_steering_limit,
                         )
                         phase = "approaching"
+                        if arrived and ram_duration > 0.0:
+                            ram_started_at = now
+                            ram_direction = (
+                                -1.0 if abs(target_bearing) > 90.0 else 1.0
+                            )
+                            throttle = ram_direction * ram_throttle
+                            phase = "ramming"
+                        else:
+                            success = arrived
                     elif self.state == "aligning" and not fresh:
                         phase = "waiting_for_detection"
                     if self.state == "positioning":
@@ -186,14 +233,24 @@ class TntSearchActionServer(TntScanStageV2):
                 if success:
                     message = "TNT reached the configured image-size threshold."
                     break
-                self._stopping.wait(min(self.control_period,
-                                        max(0.0, deadline - time.monotonic())))
+                wait_duration = min(
+                    self.control_period,
+                    max(0.0, deadline - time.monotonic()),
+                )
+                if ram_started_at is not None:
+                    wait_duration = min(
+                        wait_duration,
+                        max(0.0, ram_duration - (time.monotonic() - ram_started_at)),
+                    )
+                self._stopping.wait(wait_duration)
             if goal_handle.is_cancel_requested:
                 success = False
                 message = "TNT search canceled."
             elif self._stopping.is_set() or not rclpy.ok():
                 success = False
                 message = "TNT search stopped during shutdown."
+            elif ram_started_at is not None and not success:
+                message = "TNT reached, but the ram did not finish before timeout."
             elif target_acquired and not success:
                 message = "TNT was acquired, but approach did not finish before timeout."
         except Exception as error:
