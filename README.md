@@ -4,6 +4,8 @@
 
 Place a Minecraft TNT block somewhere in the room, and our car has to find it. An OAK-D Lite camera sweeps on a motorized mount while a YOLO detector looks for the prop. Once the car confirms a sighting, it centers the camera, estimates which way to steer, and approaches. In the final demonstration, the car makes contact with the block to “defuse” it.
 
+![Team 7 robocar beside the Minecraft TNT prop](docs/media/tntAndCar.png)
+
 The camera can turn independently of the front wheels. That gives the car a way to search while parked, but it also creates the central engineering problem of this project: **a block centered in the camera image can still be off to one side of the car.**
 
 [Watch the long-distance demonstration](https://www.youtube.com/watch?v=8UWg26bISOs) · [Read the ROS 2 package guide](src/search_and_destroy/README.md)
