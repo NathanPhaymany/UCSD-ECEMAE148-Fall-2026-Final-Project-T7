@@ -8,7 +8,7 @@ VESC_TOPIC_NAME = 'vesc'
 
 class VESC_:
     def __init__(self):
-        self.serial_port = "/dev/ttyACM0"
+        self.serial_port = "/dev/serial/by-id/usb-STMicroelectronics_ChibiOS_RT_Virtual_COM_Port_304-if00"
         self.baudrate = 115200
         self.is_inverted = False
         self.has_sensor = False

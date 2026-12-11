@@ -1,125 +1,123 @@
-import argparse
-import time
+"""Run the OAK-D YOLO model and publish normalized TNT boxes."""
+
 from pathlib import Path
 
-import depthai as dai
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import Float32MultiArray
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--archive",
-        default="/home/projects/oak_ai_test/tnt-test.tar.xz"
-    )
-    parser.add_argument("--display", action="store_true")
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
+class TntDetectionNode(Node):
+    """DepthAI detector publishing ``[cx, confidence, width, height]``."""
 
-    model_path = Path(args.archive)
+    def __init__(self):
+        super().__init__("tnt_detection")
+        self.declare_parameter("model_path", "")
+        self.declare_parameter("detection_topic", "/tnt/detection")
+        self.declare_parameter("target_class_id", 0)
+        self.declare_parameter("minimum_confidence", 0.5)
+        self.declare_parameter("poll_period_sec", 0.02)
 
-    if not model_path.is_file():
-        raise FileNotFoundError(model_path)
-
-    archive = dai.NNArchive(str(model_path))
-
-    print("DepthAI:", dai.__version__)
-    print("Model:", archive.getModelType())
-    print("Input size:", archive.getInputSize())
-
-    if args.check:
-        print("Offline model check passed.")
-        return
-
-    if args.display:
-        import cv2
-
-    try:
-        with dai.Pipeline() as pipeline:
-
-            camera = pipeline.create(
-                dai.node.Camera
-            ).build(dai.CameraBoardSocket.CAM_A)
-
-            detector = pipeline.create(
-                dai.node.DetectionNetwork
-            ).build(camera, archive)
-
-            detections_queue = detector.out.createOutputQueue(
-                maxSize=4, blocking=True
+        model_path = Path(str(self.get_parameter("model_path").value)).expanduser()
+        if not model_path.is_file():
+            raise FileNotFoundError(
+                f"YOLO model archive does not exist: {model_path}. "
+                "Set the model_path parameter to the DepthAI .tar.xz archive."
             )
 
-            if args.display:
-                frame_queue = (
-                    detector.passthrough.createOutputQueue(
-                        maxSize=4, blocking=True
-                    )
-                )
+        try:
+            import depthai as dai
+        except ImportError as error:
+            raise RuntimeError(
+                "DepthAI is required by tnt_detection; install it with "
+                "'python3 -m pip install depthai'."
+            ) from error
 
-            pipeline.start()
-            print("TNT detection running.")
+        self.target_class_id = int(self.get_parameter("target_class_id").value)
+        self.minimum_confidence = float(
+            self.get_parameter("minimum_confidence").value
+        )
+        if not 0.0 <= self.minimum_confidence <= 1.0:
+            raise ValueError("minimum_confidence must be between 0 and 1")
 
-            start = time.monotonic()
-            frames = 0
+        topic = str(self.get_parameter("detection_topic").value)
+        self.publisher = self.create_publisher(Float32MultiArray, topic, 10)
 
-            while pipeline.isRunning():
+        archive = dai.NNArchive(str(model_path))
+        self.pipeline = dai.Pipeline()
+        camera = self.pipeline.create(dai.node.Camera).build(
+            dai.CameraBoardSocket.CAM_A
+        )
+        detector = self.pipeline.create(dai.node.DetectionNetwork).build(
+            camera, archive
+        )
+        self.detections_queue = detector.out.createOutputQueue(
+            maxSize=4,
+            blocking=False,
+        )
+        self.pipeline.start()
 
-                result = detections_queue.get()
-                detections = [
-                    d for d in result.detections
-                    if d.confidence >= 0.5
-                ]
+        poll_period = float(self.get_parameter("poll_period_sec").value)
+        if poll_period <= 0.0:
+            self.pipeline.stop()
+            raise ValueError("poll_period_sec must be positive")
+        self.timer = self.create_timer(poll_period, self.poll_detections)
+        self.get_logger().info(
+            f"YOLO TNT detector running with {model_path} on {topic}"
+        )
 
-                frames += 1
-                elapsed = time.monotonic() - start
+    def poll_detections(self):
+        """Publish the most confident qualifying box from the latest packet."""
+        packet = None
+        while True:
+            candidate = self.detections_queue.tryGet()
+            if candidate is None:
+                break
+            packet = candidate
 
-                if elapsed >= 2.0:
-                    print(
-                        f"FPS: {frames / elapsed:.1f} | "
-                        f"TNT detections: {len(detections)}",
-                        flush=True
-                    )
-                    frames = 0
-                    start = time.monotonic()
+        if packet is None:
+            return
 
-                if args.display:
-                    packet = frame_queue.get()
+        valid = [
+            detection
+            for detection in packet.detections
+            if detection.confidence >= self.minimum_confidence
+            and (
+                self.target_class_id < 0
+                or int(detection.label) == self.target_class_id
+            )
+        ]
+        msg = Float32MultiArray()
+        if valid:
+            best = max(valid, key=lambda detection: detection.confidence)
+            msg.data = [
+                float((best.xmin + best.xmax) / 2.0),
+                float(best.confidence),
+                float(max(0.0, best.xmax - best.xmin)),
+                float(max(0.0, best.ymax - best.ymin)),
+            ]
+        # An empty array explicitly clears the previous detection.
+        self.publisher.publish(msg)
 
-                    if packet.getSequenceNum() != result.getSequenceNum():
-                        continue
+    def destroy_node(self):
+        if hasattr(self, "pipeline"):
+            self.pipeline.stop()
+        super().destroy_node()
 
-                    frame = packet.getCvFrame()
-                    height, width = frame.shape[:2]
 
-                    for d in detections:
-                        x1 = int(d.xmin * width)
-                        y1 = int(d.ymin * height)
-                        x2 = int(d.xmax * width)
-                        y2 = int(d.ymax * height)
-
-                        cv2.rectangle(
-                            frame, (x1, y1), (x2, y2),
-                            (0, 255, 0), 2
-                        )
-
-                        cv2.putText(
-                            frame,
-                            f"Minecraft TNT {d.confidence:.0%}",
-                            (x1, max(20, y1 - 10)),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.5, (0, 255, 0), 2
-                        )
-
-                    cv2.imshow("TNT Detection", frame)
-
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
-                        break
-
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = TntDetectionNode()
+        rclpy.spin(node)
     except KeyboardInterrupt:
-        print("Detection stopped.")
-
+        pass
     finally:
-        if args.display:
-            cv2.destroyAllWindows()
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

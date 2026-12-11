@@ -1,0 +1,23 @@
+# Goal: requested camera sweep rate; confirmation/tracking waits add time.
+float32 scan_rate_deg_s
+# Maximum absolute throttle sent to the car; constrained to (0, 0.5].
+float32 approach_speed
+# Stop when normalized YOLO box width * height reaches this value.
+float32 stop_bbox_area
+# Overall action timeout, including search, approach, and any ram.
+float32 timeout_sec
+# Throttle magnitude for a timed straight ram after reaching the stop area.
+# Zero disables ramming; direction is chosen from the target bearing.
+float32 ram_throttle
+# Duration of the ram in seconds; zero disables ramming.
+float32 ram_duration_sec
+---
+bool success
+string message
+float32 target_bearing_deg
+float32 confidence
+---
+string phase
+float32 scan_progress
+float32 target_bearing_deg
+float32 confidence
